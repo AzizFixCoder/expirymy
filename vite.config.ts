@@ -4,7 +4,11 @@ import tailwindcss from '@tailwindcss/vite'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import siteConfiguration from './.figma/make/site.json'
+// .figma/make/site.json only exists inside Figma Make; fall back to defaults elsewhere (e.g. Vercel).
+const siteConfigPath = path.resolve(__dirname, '.figma/make/site.json')
+const siteConfiguration: FigmaSiteConfiguration = fs.existsSync(siteConfigPath)
+  ? JSON.parse(fs.readFileSync(siteConfigPath, 'utf8'))
+  : {}
 
 
 // Vite config — https://vitejs.dev/config/
