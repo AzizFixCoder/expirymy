@@ -1,10 +1,15 @@
-import { createClient } from '@supabase/supabase-js'
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
+const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
 
-if (!supabaseUrl || !supabaseAnonKey) {
-  throw new Error('Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY. Add them to .env.local (local) or Vercel env vars.')
-}
+/**
+ * The Supabase client, or null when the project isn't configured.
+ * The app works fully without it (data stays on the device); sign-in and
+ * cloud sync only appear when VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY are set.
+ */
+export const supabase: SupabaseClient | null =
+  url && anonKey && !url.includes("your-project-ref") ? createClient(url, anonKey) : null;
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey)
+/** Google sign-in shows only once it is enabled in Supabase (Authentication -> Providers). */
+export const googleEnabled = import.meta.env.VITE_AUTH_GOOGLE === "1";

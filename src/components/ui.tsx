@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, TouchEvent } from "react";
 
 export type IconName =
   | "home"
@@ -27,7 +27,6 @@ export type IconName =
   | "egg"
   | "milk"
   | "carrot";
-
 export function Icon({
   name,
   size = 22,
@@ -167,6 +166,26 @@ export function Icon({
   );
 }
 
+export function SectionHead({
+  title,
+  action,
+  onAction,
+}: {
+  title: string;
+  action?: string;
+  onAction?: () => void;
+}) {
+  return (
+    <div className="section-head">
+      <h2>{title}</h2>
+      {action && (
+        <button className="link" onClick={onAction}>
+          {action}
+        </button>
+      )}
+    </div>
+  );
+}
 export function Button({
   children,
   onClick,
@@ -176,17 +195,16 @@ export function Button({
 }: {
   children: ReactNode;
   onClick?: () => void;
-  variant?: string;
+  variant?: "primary" | "outline" | "danger";
   className?: string;
   type?: "button" | "submit";
 }) {
   return (
-    <button type={type} onClick={onClick} className={`button ${variant} ${className}`}>
+    <button type={type} onClick={onClick} className={`btn ${variant} ${className}`}>
       {children}
     </button>
   );
 }
-
 export function Modal({
   title,
   children,
@@ -197,12 +215,18 @@ export function Modal({
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // The parent passes a new onClose on every render: keep the latest in a ref so
+  // the effect below runs once per opening. (Re-running it on each keystroke
+  // pulled focus out of the input after every letter.)
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     const previous = document.activeElement as HTMLElement;
     const el = ref.current;
-    el?.focus();
+    // Keep an autoFocus field focused; otherwise focus the sheet itself.
+    if (el && !el.contains(document.activeElement)) el.focus();
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") closeRef.current();
       if (e.key === "Tab" && el) {
         const items = el.querySelectorAll<HTMLElement>(
           'button, input, select, a[href], [tabindex="0"]',
@@ -226,11 +250,39 @@ export function Modal({
       document.body.style.overflow = overflow;
       previous?.focus();
     };
-  }, [onClose]);
+  }, []);
+  // Drag the sheet down (from its top, when not scrolled) to close it.
+  const drag = useRef<{ y: number; dy: number } | null>(null);
+  const onTouchStart = (e: TouchEvent) => {
+    const el = ref.current;
+    if (!el || el.scrollTop > 0) return;
+    drag.current = { y: e.touches[0].clientY, dy: 0 };
+  };
+  const onTouchMove = (e: TouchEvent) => {
+    const el = ref.current;
+    if (!drag.current || !el) return;
+    const dy = Math.max(0, e.touches[0].clientY - drag.current.y);
+    drag.current.dy = dy;
+    el.classList.add("dragging");
+    el.style.transform = `translateY(${dy}px)`;
+  };
+  const onTouchEnd = () => {
+    const el = ref.current;
+    const dy = drag.current?.dy ?? 0;
+    drag.current = null;
+    if (!el) return;
+    el.classList.remove("dragging");
+    el.style.transform = "";
+    if (dy > 90) closeRef.current();
+  };
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="sheet-overlay" onClick={onClose}>
       <div
-        className="modal"
+        className="sheet"
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+        onTouchCancel={onTouchEnd}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -238,34 +290,14 @@ export function Modal({
         ref={ref}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="modal-heading">
+        <div className="sheet-head">
           <h2>{title}</h2>
-          <button className="text-button" onClick={onClose}>
-            <Icon name="close" size={18} /> Close
+          <button className="icon-btn" onClick={onClose} aria-label="Close">
+            <Icon name="close" size={20} />
           </button>
         </div>
         {children}
       </div>
-    </div>
-  );
-}
-
-export function SectionHead({
-  title,
-  subtitle,
-  action,
-}: {
-  title: string;
-  subtitle?: string;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="section-heading">
-      <div>
-        <h2>{title}</h2>
-        {subtitle && <p>{subtitle}</p>}
-      </div>
-      {action}
     </div>
   );
 }

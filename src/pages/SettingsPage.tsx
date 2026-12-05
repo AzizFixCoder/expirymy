@@ -1,154 +1,118 @@
-import { Icon, Button, SectionHead } from "../components/ui";
-import { learningSummary, emptyLearning, type LearningData } from "../ai/learning";
+import type { User } from "@supabase/supabase-js";
+import { clearLearning, learningSummary, type LearningData } from "../ai/learning";
+import { Button, Icon, SectionHead } from "../components/ui";
+import { supabase } from "../lib/supabase";
 
 export function SettingsPage({
-  kitchen,
+  user,
+  initial,
+  sync,
+  openLogin,
   kitchens,
-  learning,
+  kitchen,
   setKitchen,
-  setModal,
   setNewKitchen,
+  setModal,
+  learning,
   setLearning,
   setToast,
 }: {
-  kitchen: string;
+  user: User | null;
+  initial: string;
+  sync: "off" | "syncing" | "synced" | "offline";
+  openLogin: () => void;
   kitchens: string[];
+  kitchen: string;
+  setKitchen: (kitchen: string) => void;
+  setNewKitchen: (name: string) => void;
+  setModal: (modal: "signout" | "create") => void;
   learning: LearningData;
-  setKitchen: (k: string) => void;
-  setModal: (m: "create" | "join" | null) => void;
-  setNewKitchen: (v: string) => void;
-  setLearning: (l: LearningData) => void;
-  setToast: (t: string) => void;
+  setLearning: (data: LearningData) => void;
+  setToast: (message: string) => void;
 }) {
-  const s = learningSummary(learning);
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">BETTER, TOGETHER</div>
-          <h1>
-            A kitchen for everyone<span className="heading-dot">.</span>
-          </h1>
-        </div>
+      <h1 className="page-title">Profile</h1>
+      {supabase &&
+        (user ? (
+          <div className="card account">
+            <span className="account-avatar">{initial}</span>
+            <span className="account-main">
+              <strong>{user.email}</strong>
+              <span className={`sync ${sync}`}>
+                {sync === "syncing"
+                  ? "Syncing…"
+                  : sync === "offline"
+                    ? "Offline · saved on this device"
+                    : "Synced"}
+              </span>
+            </span>
+            <Button variant="outline" onClick={() => setModal("signout")}>
+              Sign out
+            </Button>
+          </div>
+        ) : (
+          <div className="card account">
+            <span className="account-avatar">
+              <Icon name="users" size={22} />
+            </span>
+            <span className="account-main">
+              <strong>Sign in</strong>
+              <span className="muted">Use your kitchen on every device</span>
+            </span>
+            <Button onClick={openLogin}>Sign in</Button>
+          </div>
+        ))}
+      <SectionHead title="Kitchens" />
+      <div className="card list">
+        {kitchens.map((k) => (
+          <button className="list-row" key={k} onClick={() => setKitchen(k)}>
+            <span className="dot">
+              <Icon name="home" size={16} />
+            </span>
+            <span className="list-main">{k}</span>
+            {k === kitchen && <span className="pill fresh">Active</span>}
+          </button>
+        ))}
       </div>
-      <div className="settings-grid">
-        <section className="settings-card">
-          <SectionHead title="Your kitchens" />
-          <div className="kitchen-list">
-            {kitchens.map((k) => (
-              <button
-                key={k}
-                onClick={() => {
-                  setKitchen(k);
-                  setToast(`Switched to ${k} · demo kitchen`);
-                }}
-              >
-                <span className="kitchen-list-icon">
-                  <Icon name={k === "My personal kitchen" ? "home" : "users"} />
-                </span>
-                <span>
-                  <strong>{k}</strong>
-                  <small>
-                    {k === "Rumah Kita" ? "Family kitchen · 3 members" : "Your kitchen"}
-                  </small>
-                </span>
-                {k === kitchen ? (
-                  <span className="status fresh">Active</span>
-                ) : (
-                  <Icon name="arrow" size={19} />
-                )}
-              </button>
-            ))}
-          </div>
-          <Button
-            variant="outline"
-            onClick={() => {
-              setNewKitchen("");
-              setModal("create");
-            }}
-          >
-            <Icon name="plus" size={18} />
-            Create family kitchen
-          </Button>
-          <Button
-            variant="sage"
-            onClick={() => {
-              setNewKitchen("");
-              setModal("join");
-            }}
-          >
-            <Icon name="users" size={18} />
-            Join via invite code
-          </Button>
-        </section>
-        <section className="settings-card invite-card">
-          <span className="invite-icon">
-            <Icon name="users" size={32} />
-          </span>
-          <h2>Good things are better shared.</h2>
-          <p>
-            Bring your family into {kitchen}. Share this code to get everyone cooking together.
-          </p>
-          <div className="invite-code">
-            RUMAH24<span>Demo invite code</span>
-          </div>
-          <Button
-            onClick={() => {
-              navigator.clipboard
-                ?.writeText("RUMAH24")
-                .then(() => setToast("Invite code copied: RUMAH24"))
-                .catch(() => setToast("Your invite code is RUMAH24"));
-            }}
-          >
-            <Icon name="users" size={18} />
-            Copy invite code
-          </Button>
-        </section>
-        <section className="settings-card members-card">
-          <SectionHead title="Around your kitchen table" />
-          {[
-            { name: "Nadia Ahmad (You)", role: "Owner", letter: "N" },
-            { name: "Aina Ahmad", role: "Member", letter: "A" },
-            { name: "Rahman (Ayah)", role: "Member", letter: "R" },
-          ].map((m, i) => (
-            <div className="member" key={m.name}>
-              <span className={`avatar ${i === 1 ? "avatar-A" : "avatar-Y"}`}>{m.letter}</span>
-              <strong>{m.name}</strong>
-              <span className="member-role">{m.role}</span>
+      <Button
+        variant="outline"
+        onClick={() => {
+          setNewKitchen("");
+          setModal("create");
+        }}
+      >
+        <Icon name="plus" size={18} /> New kitchen
+      </Button>
+      <SectionHead title="AI memory" />
+      {(() => {
+        const s = learningSummary(learning);
+        return (
+          <div className="card list">
+            <div className="list-row">
+              <span className="list-main">Receipt names</span>
+              <strong>{s.names}</strong>
             </div>
-          ))}
-        </section>
-        <section className="settings-card">
-          <SectionHead
-            title="What your AI Chef has learned"
-           
-          />
-          <ul className="learning-list">
-            <li>
-              <strong>{s.names}</strong> receipt names you corrected
-            </li>
-            <li>
-              <strong>{s.foods}</strong> foods with your own shelf life
-            </li>
-            <li>
-              <strong>{s.meals}</strong> meals cooked, to suggest favourites
-            </li>
-          </ul>
-          <Button
-            variant="outline"
-            onClick={() => {
-              setLearning(emptyLearning());
-              setToast("Your AI Chef has forgotten what it learned on this device.");
-            }}
-          >
-            <Icon name="trash" size={16} />
-            Forget what it learned
-          </Button>
-        </section>
-      </div>
-      <p className="small-note">
-        Interactive UI demo · Kitchen and inventory changes last for this session only.
-      </p>
+            <div className="list-row">
+              <span className="list-main">Shelf lives</span>
+              <strong>{s.foods}</strong>
+            </div>
+            <div className="list-row">
+              <span className="list-main">Meals cooked</span>
+              <strong>{s.meals}</strong>
+            </div>
+          </div>
+        );
+      })()}
+      <Button
+        variant="danger"
+        onClick={() => {
+          setLearning(clearLearning());
+          setToast("AI memory cleared");
+        }}
+      >
+        <Icon name="trash" size={16} /> Reset AI memory
+      </Button>
     </>
   );
 }

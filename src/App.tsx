@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
+import type { User } from "@supabase/supabase-js";
 import { recommendRecipes, type ChefRecipe } from "./ai/chef";
 import { matchFood } from "./ai/foodDictionary";
 import {
@@ -13,56 +14,58 @@ import {
 } from "./ai/learning";
 import { askCloud, scanReceipt, type ScanResult } from "./ai/receiptScanner";
 import { selectAllOnFocus } from "./components/inputBehaviors";
-import {
-  Icon,
-  Button,
-  Modal,
-} from "./components/ui";
-import { initialFoods, navItems, type Food } from "./lib/foods";
-import { emptyRow, type Row, type ScanState } from "./lib/rows";
-import {
-  type Activity,
-  loadActivity,
-  saveActivity,
-  addActivity,
-  ensureHousehold,
-  pushActivity,
-  fetchActivity,
-} from "./lib/activity";
+import { Button, Icon, Modal, type IconName } from "./components/ui";
+import { makeActivity, normalizeActivity, reportTotals, type Activity } from "./lib/activity";
+import { byUrgency, expiry, navItems, rm, type Food } from "./lib/foods";
+import { emptyRow, dateIn, rowInvalid, type Row, type ScanState } from "./lib/rows";
+import { daysUntil, loadSaved, STORE, SYNC_USER, withDays } from "./lib/store";
+import { googleEnabled, supabase } from "./lib/supabase";
+import { decideSync, mergeDocs, pullDoc, pushDoc, type SyncDoc } from "./lib/sync";
+import { AddPage } from "./pages/AddPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { InventoryPage } from "./pages/InventoryPage";
 import { RecipesPage } from "./pages/RecipesPage";
-import { AddPage } from "./pages/AddPage";
-import { ReportsPage } from "./pages/ReportsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
 export default function App() {
   const [page, setPage] = useState(
     window.location.pathname === "/" ? "/dashboard" : window.location.pathname,
   );
-  const [foods, setFoods] = useState(initialFoods);
-  const [activity, setActivity] = useState<Activity[]>(() => loadActivity());
-  const [kitchen, setKitchen] = useState("Rumah Kita");
-  const [kitchens, setKitchens] = useState(["Rumah Kita", "My personal kitchen"]);
+  const [saved] = useState(loadSaved);
+  const [allFoods, setFoods] = useState<Food[]>(saved.foods);
+  const [allActivity, setActivity] = useState<Activity[]>(saved.activity);
+  const [kitchen, setKitchen] = useState(saved.kitchen);
+  const [kitchens, setKitchens] = useState(saved.kitchens);
+  // Each kitchen has its own stock and history.
+  const foods = useMemo(() => allFoods.filter((f) => f.kitchen === kitchen), [allFoods, kitchen]);
+  const activity = useMemo(
+    () => allActivity.filter((a) => a.kitchen === kitchen),
+    [allActivity, kitchen],
+  );
+  const [undo, setUndo] = useState<{ toast: string; foods: Food[]; activity: Activity[] } | null>(
+    null,
+  );
   const [switcher, setSwitcher] = useState(false);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("All");
   const [toast, setToast] = useState("");
   const [modal, setModal] = useState<
-    "use" | "discard" | "edit" | "cook" | "create" | "join" | null
+    "item" | "use" | "discard" | "edit" | "cook" | "create" | "login" | "signout" | null
   >(null);
   const [selected, setSelected] = useState<Food | null>(null);
-  const [quantity, setQuantity] = useState(1);
-  // Raw text of the quantity field while typing, so intermediate input like
-  // "0." or "" isn't coerced to NaN/0 between keystrokes.
+  // Raw text while typing, so "0." or "" isn't coerced to 0 between keystrokes.
   const [quantityText, setQuantityText] = useState("1");
+  const quantity = Number.parseFloat(quantityText) || 0;
+  const setQuantity = (next: number | ((q: number) => number)) =>
+    setQuantityText(String(typeof next === "function" ? next(quantity) : next));
   const [editName, setEditName] = useState("");
   const [newKitchen, setNewKitchen] = useState("");
   const [openRecipe, setOpenRecipe] = useState("");
   const [cooking, setCooking] = useState<ChefRecipe | null>(null);
-  const [time, setTime] = useState("All recipes");
   const [importMode, setImportMode] = useState("Scan receipt");
   const [rows, setRows] = useState<Row[]>([emptyRow()]);
+  const [triedSave, setTriedSave] = useState(false);
+  const [showAllActivity, setShowAllActivity] = useState(false);
   const lastScan = useRef<{ id: number; file: File; result: ScanResult } | null>(null);
   const [fileName, setFileName] = useState("");
   const [scan, setScan] = useState<ScanState>({ status: "idle" });
@@ -72,8 +75,215 @@ export default function App() {
     setLearning(next);
   };
   const [used, setUsed] = useState<Record<number, number>>({});
-  // Raw text of each "used" field while typing; avoids "0." being coerced to 0 mid-typing.
   const [usedText, setUsedText] = useState<Record<number, string>>({});
+
+  // ---- Account and cloud sync (only when Supabase is configured) ----
+  const [user, setUser] = useState<User | null>(null);
+  const [sync, setSync] = useState<"off" | "syncing" | "synced" | "offline">("off");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
+  const [showPassword, setShowPassword] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const updatedAt = useRef(saved.updatedAt);
+  /** Content last saved; only a real change bumps updatedAt (StrictMode runs effects twice). */
+  const lastJson = useRef<string | null>(null);
+  const applyingRemote = useRef<number | null>(null);
+  const userRef = useRef<User | null>(null);
+  const syncReady = useRef(false);
+  const pushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  type Doc = SyncDoc<Food, Activity>;
+  const docRef = useRef<Doc | null>(null);
+  docRef.current = {
+    foods: allFoods,
+    activity: allActivity.slice(0, 300),
+    kitchens,
+    kitchen,
+    learning,
+    updatedAt: updatedAt.current,
+  };
+  const applyDoc = (d: Doc) => {
+    const ks = d.kitchens?.length ? d.kitchens : ["My kitchen"];
+    applyingRemote.current = d.updatedAt;
+    setFoods(withDays(d.foods ?? []));
+    setActivity(normalizeActivity(d.activity ?? [], ks[0]));
+    setKitchens(ks);
+    setKitchen(ks.includes(d.kitchen) ? d.kitchen : ks[0]);
+    if (d.learning) updateLearning(d.learning);
+  };
+  const pushLater = () => {
+    clearTimeout(pushTimer.current);
+    pushTimer.current = setTimeout(() => {
+      const u = userRef.current;
+      if (!u || !syncReady.current || !docRef.current) return;
+      setSync("syncing");
+      pushDoc(u.id, docRef.current).then(
+        () => setSync("synced"),
+        () => setSync("offline"),
+      );
+    }, 1200);
+  };
+  const syncNow = async (uid: string) => {
+    setSync("syncing");
+    try {
+      const remote = await pullDoc<Food, Activity>(uid);
+      const device = docRef.current!;
+      const action = decideSync(device, remote, localStorage.getItem(SYNC_USER) !== uid);
+      if (action === "pull") applyDoc(remote!);
+      else if (action === "push") await pushDoc(uid, device);
+      else if (action === "merge") {
+        const merged = { ...mergeDocs(device, remote!), updatedAt: Date.now() };
+        applyDoc(merged);
+        await pushDoc(uid, merged);
+      }
+      localStorage.setItem(SYNC_USER, uid);
+      syncReady.current = true;
+      setSync("synced");
+    } catch {
+      setSync("offline");
+    }
+  };
+  // Save on this device after every change, and push it to the account a moment later.
+  useEffect(() => {
+    const json = JSON.stringify([allFoods, allActivity, kitchens, kitchen, learning]);
+    if (applyingRemote.current !== null) {
+      updatedAt.current = applyingRemote.current;
+      applyingRemote.current = null;
+    } else if (lastJson.current !== null && json !== lastJson.current) {
+      updatedAt.current = Date.now();
+      pushLater();
+    }
+    lastJson.current = json;
+    try {
+      localStorage.setItem(
+        STORE,
+        JSON.stringify({
+          foods: allFoods,
+          activity: allActivity.slice(0, 300),
+          kitchens,
+          kitchen,
+          updatedAt: updatedAt.current,
+        }),
+      );
+    } catch {
+      // Storage full or blocked (private mode): the app still works for this visit.
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allFoods, allActivity, kitchens, kitchen, learning]);
+  // Follow the signed-in user.
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.auth.getSession().then(({ data }) => setUser(data.session?.user ?? null));
+    const { data } = supabase.auth.onAuthStateChange((_event, session) =>
+      setUser(session?.user ?? null),
+    );
+    return () => data.subscription.unsubscribe();
+  }, []);
+  useEffect(() => {
+    userRef.current = user;
+    syncReady.current = false;
+    if (!user) {
+      setSync("off");
+      return;
+    }
+    syncNow(user.id);
+    // Re-read the account when the app comes back, e.g. after using another device.
+    const onShow = () => {
+      if (document.visibilityState === "visible" && syncReady.current) syncNow(user.id);
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
+  const openLogin = () => {
+    setAuthMode("signin");
+    setAuthPassword("");
+    setShowPassword(false);
+    setAuthError("");
+    setModal("login");
+  };
+  const friendlyAuthError = (message: string) =>
+    /invalid login credentials/i.test(message)
+      ? "Wrong email or password."
+      : /already registered|already exists/i.test(message)
+        ? "This email already has an account. Sign in instead."
+        : /email not confirmed/i.test(message)
+          ? "This email isn’t confirmed yet."
+          : /password/i.test(message) && /least|short|characters/i.test(message)
+            ? "Password needs at least 6 characters."
+            : /rate limit|too many|security purposes/i.test(message)
+              ? "Too many tries. Please wait a few minutes."
+              : /fetch|network/i.test(message)
+                ? "No connection. Check your internet."
+                : message;
+  /** Sign in, or create the account, with email and password. */
+  const submitAuth = async () => {
+    if (!supabase) return;
+    const email = authEmail.trim();
+    if (authPassword.length < 6) {
+      setAuthError("Password needs at least 6 characters.");
+      return;
+    }
+    setAuthBusy(true);
+    setAuthError("");
+    const { data, error } =
+      authMode === "signin"
+        ? await supabase.auth.signInWithPassword({ email, password: authPassword })
+        : await supabase.auth.signUp({ email, password: authPassword });
+    setAuthBusy(false);
+    if (error) {
+      setAuthError(friendlyAuthError(error.message));
+      return;
+    }
+    if (!data.session) {
+      // "Confirm email" is still on in Supabase: the account waits for its email link.
+      setAuthError("Account created. Confirm it from the email we sent, then sign in.");
+      setAuthMode("signin");
+      return;
+    }
+    setAuthPassword("");
+    setModal(null);
+    setToast(authMode === "signin" ? "Signed in" : "Account created");
+  };
+  const signInWithGoogle = async () => {
+    if (!supabase) return;
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: `${window.location.origin}/settings` },
+    });
+    if (error) setAuthError(friendlyAuthError(error.message));
+  };
+  /** Sign out: save to the account first, then clear this device so the next person starts fresh. */
+  const signOut = async () => {
+    const u = userRef.current;
+    if (!supabase || !u) return;
+    clearTimeout(pushTimer.current);
+    if (syncReady.current && docRef.current) {
+      try {
+        await pushDoc(u.id, docRef.current);
+      } catch {
+        setToast("Can’t reach your account. Connect to the internet and try again.");
+        setModal(null);
+        return;
+      }
+    }
+    userRef.current = null;
+    syncReady.current = false;
+    await supabase.auth.signOut();
+    localStorage.removeItem(SYNC_USER);
+    setFoods([]);
+    setActivity([]);
+    setKitchens(["My kitchen"]);
+    setKitchen("My kitchen");
+    setLearning(clearLearning());
+    setModal(null);
+    setToast("Signed out");
+  };
+  const initial = (user?.email ?? "").charAt(0).toUpperCase();
+  const totals = useMemo(() => reportTotals(activity), [activity]);
+  const uploadRef = useRef<HTMLInputElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const fn = () => setPage(window.location.pathname);
     window.addEventListener("popstate", fn);
@@ -84,7 +294,27 @@ export default function App() {
     const id = setTimeout(() => setToast(""), 4500);
     return () => clearTimeout(id);
   }, [toast]);
+  // Close the kitchen menu on any click outside it, or Escape.
+  useEffect(() => {
+    if (!switcher) return;
+    const close = (e: Event) => {
+      if (
+        e instanceof KeyboardEvent
+          ? e.key === "Escape"
+          : !(e.target as Element).closest(".kitchen-control")
+      )
+        setSwitcher(false);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", close);
+    };
+  }, [switcher]);
+  const previousPage = useRef("/dashboard");
   const navigate = (path: string) => {
+    if (path !== page && page !== "/add") previousPage.current = page;
     window.history.pushState({}, "", path);
     setPage(path);
     setSwitcher(false);
@@ -93,51 +323,38 @@ export default function App() {
   const soon = foods
     .filter((f) => f.days !== null && f.days >= 0 && f.days <= 3)
     .sort((a, b) => a.days! - b.days!);
-  const log = (
-    action: string,
-    food: string,
-    type: Activity["type"],
-    extra?: { qty?: number; value?: number },
-  ) => setActivity((a) => addActivity(a, "You", action, food, type, extra));
-  // Supabase: resolve the household once, push each new entry, pull remote history.
-  const householdRef = useRef<string | null>(null);
-  const pushedIdsRef = useRef<Set<string>>(new Set());
-  const pushedInitialRef = useRef(false);
-  useEffect(() => {
-    ensureHousehold("Rumah Kita").then((id) => {
-      if (!id) return;
-      householdRef.current = id;
-      fetchActivity(id).then((remote) => {
-        if (remote?.length && !pushedInitialRef.current) {
-          pushedInitialRef.current = true;
-          remote.forEach((r) => pushedIdsRef.current.add(r.id));
-          setActivity((a) => {
-            const localIds = new Set(a.map((x) => x.id));
-            return [...a, ...remote.filter((r) => !localIds.has(r.id))]
-              .sort((x, y) => y.at.localeCompare(x.at))
-              .slice(0, 100);
-          });
-        }
-      });
-    });
-  }, []);
-  useEffect(() => {
-    const id = householdRef.current;
-    if (!id || pushedInitialRef.current) return;
-    const pending = activity.filter((a) => !pushedIdsRef.current.has(a.id));
-    pending.forEach((a) => {
-      pushedIdsRef.current.add(a.id);
-      pushActivity(a, id);
-    });
-  }, [activity]);
-  useEffect(() => {
-    saveActivity(activity);
-  }, [activity]);
+  const expiredCount = foods.filter((f) => f.days !== null && f.days < 0).length;
+  const stockValue = foods.reduce((sum, f) => sum + f.price, 0);
+  /** Items per category, largest first, with how many need using soon. */
+  const categoryStats = useMemo(() => {
+    const by = new Map<string, { name: string; icon: IconName; count: number; soon: number }>();
+    for (const f of foods) {
+      const c = by.get(f.category) ?? { name: f.category, icon: f.kind, count: 0, soon: 0 };
+      c.count++;
+      if (f.days !== null && f.days <= 3) c.soon++;
+      by.set(f.category, c);
+    }
+    return [...by.values()].sort((a, b) => b.count - a.count).slice(0, 6);
+  }, [foods]);
+  const log = (action: string, food: string, type: Activity["type"], qty = 1, value = 0) =>
+    setActivity((a) => [makeActivity("You", action, food, type, { qty, value, kitchen }), ...a]);
+  /** One tap on a card: use one unit, with Undo in the toast. */
+  const quickUse = (f: Food) => {
+    const q = Math.min(1, f.qty);
+    const message = `${f.name} −${q} ${f.unit}`;
+    setUndo({ toast: message, foods: allFoods, activity: allActivity });
+    setFoods((fs) =>
+      fs
+        .map((x) => (x.id === f.id ? { ...x, qty: +(x.qty - q).toFixed(3) } : x))
+        .filter((x) => x.qty > 0),
+    );
+    log(`used ${q} ${f.unit} of`, f.name, "CONSUME", 1, (f.price * q) / f.qty);
+    setToast(message);
+    navigator.vibrate?.(12); // a tiny tap on Android; ignored elsewhere
+  };
   const openAction = (food: Food, action: "use" | "discard" | "edit") => {
     setSelected(food);
-    const initial = action === "use" ? Math.min(1, food.qty) : food.qty;
-    setQuantity(initial);
-    setQuantityText(String(initial));
+    setQuantity(action === "use" ? Math.min(1, food.qty) : food.qty);
     setEditName(food.name);
     setModal(action);
   };
@@ -160,10 +377,10 @@ export default function App() {
         `${isUse ? "used" : "discarded"} ${quantity} ${selected.unit} of`,
         selected.name,
         isUse ? "CONSUME" : "DISCARD",
-        // weight/volume amounts (g, ml) are partial use of one pack; count each action as 1 item
-        { qty: isUse ? quantity : 1, value: (selected.price * quantity) / selected.qty },
+        1,
+        (selected.price * quantity) / selected.qty,
       );
-      setToast(`${selected.name} ${isUse ? "used" : "discarded"}. Stock updated.`);
+      setToast(`${selected.name} ${isUse ? "used" : "discarded"}`);
     }
     setModal(null);
   };
@@ -172,8 +389,6 @@ export default function App() {
     () => recommendRecipes(foods, 6, { cooked: learning.cooked }),
     [foods, learning.cooked],
   );
-  const maxMinutes = time === "15 min or less" ? 15 : time === "30 min or less" ? 30 : Infinity;
-  const shownRecipes = recipes.filter((r) => r.minutes <= maxMinutes);
   const startCook = (r: ChefRecipe) => {
     setCooking(r);
     const initial = Object.fromEntries(
@@ -228,7 +443,7 @@ export default function App() {
       );
       showScan(file, result);
       if (result.rows.length) {
-        setToast(`${result.rows.length} items found. Please check each one before saving.`);
+        setToast(`${result.rows.length} items found`);
       }
     } catch (err) {
       setScan({
@@ -251,7 +466,7 @@ export default function App() {
         setScan({
           ...before,
           canAskCloud: false,
-          cloudNote: "The cloud reader didn’t find anything better. Please check the items below.",
+          cloudNote: "Cloud AI found nothing better. Please check the items.",
         });
       } else {
         showScan(last.file, result);
@@ -261,7 +476,8 @@ export default function App() {
       setScan({
         ...before,
         canAskCloud: false,
-        cloudNote: err instanceof Error ? err.message : "The cloud reader isn’t available right now.",
+        cloudNote:
+          err instanceof Error ? err.message : "The cloud reader isn’t available right now.",
       });
     }
   };
@@ -283,41 +499,50 @@ export default function App() {
     setFoods((fs) =>
       fs.map((f) => ({ ...f, qty: f.qty - (used[f.id] || 0) })).filter((f) => f.qty > 0),
     );
-    log("cooked", cooking.title, "CONSUME", {
-      qty: deductions.length,
-      value: deductions.reduce((sum, [id, q]) => {
+    log(
+      "cooked",
+      cooking.title,
+      "CONSUME",
+      deductions.length,
+      deductions.reduce((sum, [id, q]) => {
         const f = foods.find((f) => f.id === +id)!;
         return sum + (f.price * q) / f.qty;
       }, 0),
-    });
+    );
     updateLearning(learnCooked(learning, cooking.id));
     setModal(null);
-    setToast("Meal made, waste saved! Your stock is updated.");
+    setToast("Stock updated");
   };
   const saveAll = () => {
-    if (rows.some((r) => !r.name.trim() || +r.qty <= 0 || +r.cost < 0 || (!r.unknown && !r.date))) {
-      setToast(
-        "Please complete each item with a name, quantity, and expiry date or “Review later”.",
+    if (rows.some(rowInvalid)) {
+      setTriedSave(true);
+      setToast("Fill in the items marked in red");
+      setTimeout(
+        () =>
+          document
+            .querySelector(".entry.invalid")
+            ?.scrollIntoView({ behavior: "smooth", block: "center" }),
+        0,
       );
       return;
     }
+    setTriedSave(false);
     const added: Food[] = rows.map((r, i) => {
       const entry = matchFood(r.name)?.entry;
+      // Parse as local midnight: "YYYY-MM-DD" alone is read as UTC, which is
+      // a day off in Malaysia (UTC+8).
+      const expires = r.unknown ? null : new Date(`${r.date}T00:00:00`).getTime();
       return {
+        expires,
+        kitchen,
         id: Date.now() + i,
         name: r.name.trim(),
-        detail: entry ? `${entry.category} · ${entry.storage}` : "Just added · Kitchen",
+        category: entry?.category ?? "Other",
+        storage: entry?.storage ?? "Kitchen",
         qty: +r.qty,
         unit: r.unit,
         price: +r.cost || 0,
-        // Parse as local midnight: "YYYY-MM-DD" alone is read as UTC, which is
-        // a day off in Malaysia (UTC+8).
-        days: r.unknown
-          ? null
-          : Math.round(
-              (new Date(`${r.date}T00:00:00`).getTime() - new Date().setHours(0, 0, 0, 0)) /
-                86400000,
-            ),
+        days: daysUntil(expires),
         kind: entry?.icon ?? "stock",
         color: entry?.color ?? "green",
       };
@@ -340,38 +565,205 @@ export default function App() {
     setRows([emptyRow()]);
     setScan({ status: "idle" });
     setFileName("");
-    setToast(`${added.length} ${added.length === 1 ? "item" : "items"} added to your kitchen`);
+    setToast(`${added.length} ${added.length === 1 ? "item" : "items"} added`);
     navigate("/inventory");
   };
-  const isHome =
-    page === "/dashboard" ||
-    !["/inventory", "/recipes", "/reports", "/settings", "/add"].includes(page);
+  const setRow = (i: number, patch: Partial<Row>) =>
+    setRows((rs) => rs.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
+  /** After a name is typed, suggest the unit and expiry the way a scan would. */
+  const suggestFor = (i: number) => {
+    const r = rows[i];
+    if (!r || r.ai || (r.date && !r.est)) return;
+    const entry = matchFood(r.name)?.entry;
+    if (!entry) return;
+    const days = memoryFrom(learning).shelfDays(entry.key) ?? entry.shelfDays;
+    setRow(i, {
+      date: dateIn(days),
+      unknown: false,
+      est: true,
+      unit: r.unit === "pcs" ? entry.unit : r.unit,
+    });
+  };
+  const openItem = (food: Food) => {
+    setSelected(food);
+    setModal("item");
+  };
+  const categories = useMemo(() => {
+    const seen = new Map<string, IconName>();
+    for (const f of foods) if (!seen.has(f.category)) seen.set(f.category, f.kind);
+    return [...seen];
+  }, [foods]);
+  const matchesFilter = (f: Food) =>
+    filter === "All" ||
+    (filter === "Expiring" && f.days !== null && f.days >= 0 && f.days <= 3) ||
+    (filter === "Expired" && f.days !== null && f.days < 0) ||
+    (filter === "No date" && f.days === null) ||
+    filter === `cat:${f.category}`;
+  const stockList = foods
+    .filter((f) => f.name.toLowerCase().includes(search.toLowerCase()) && matchesFilter(f))
+    .sort(byUrgency);
+  const showStock = (f: string) => {
+    setFilter(f);
+    setSearch("");
+    navigate("/inventory");
+  };
+  const startScan = () => {
+    setImportMode("Scan receipt");
+    navigate("/add");
+  };
+  const startManual = () => {
+    setImportMode("Manual");
+    navigate("/add");
+  };
+  const pageKnown = ["/inventory", "/recipes", "/settings", "/add"].includes(page);
+  const isHome = !pageKnown;
+  const selectedExpiry = selected ? expiry(selected.days) : null;
+
   return (
     <div className="app">
-      <aside className="sidebar">
-        <a
-          href="/dashboard"
-          onClick={(e) => {
-            e.preventDefault();
-            navigate("/dashboard");
-          }}
-          className="brand"
-          aria-label="ExpiryMY home"
-        >
-          <img
-            className="brand-logo"
-            src="/images/expirymy-logo.png"
-            alt="ExpiryMY"
-            width="720"
-            height="160"
+      <header className="topbar">
+        {page === "/add" ? (
+          <button
+            className="icon-btn"
+            aria-label="Back"
+            onClick={() => navigate(previousPage.current)}
+          >
+            <Icon name="arrow" size={22} className="flip" />
+          </button>
+        ) : (
+          <button
+            className="icon-btn"
+            aria-label="Search stock"
+            onClick={() => {
+              showStock("All");
+              setTimeout(() => searchRef.current?.focus(), 50);
+            }}
+          >
+            <Icon name="search" size={22} />
+          </button>
+        )}
+        <div className="kitchen-control">
+          <button
+            className="kitchen-switch"
+            aria-expanded={switcher}
+            onClick={() => setSwitcher(!switcher)}
+          >
+            <small>Kitchen</small>
+            <span>
+              {kitchen} <Icon name="chevron" size={14} />
+            </span>
+          </button>
+          {switcher && (
+            <div className="menu">
+              {kitchens.map((k) => (
+                <button
+                  key={k}
+                  onClick={() => {
+                    setKitchen(k);
+                    setSwitcher(false);
+                  }}
+                >
+                  {k}
+                  {k === kitchen && <Icon name="check" size={16} />}
+                </button>
+              ))}
+              <button onClick={() => navigate("/settings")}>
+                <Icon name="plus" size={16} /> New kitchen
+              </button>
+            </div>
+          )}
+        </div>
+        <button className="avatar" aria-label="Profile" onClick={() => navigate("/settings")}>
+          {initial || <Icon name="users" size={20} />}
+          {user && <span className={`sync-dot ${sync}`} />}
+        </button>
+      </header>
+
+      <main>
+        {isHome && (
+          <DashboardPage
+            foods={foods}
+            soon={soon}
+            expiredCount={expiredCount}
+            stockValue={stockValue}
+            categories={categories}
+            categoryStats={categoryStats}
+            recipes={recipes}
+            totals={totals}
+            activity={activity}
+            showAllActivity={showAllActivity}
+            setShowAllActivity={setShowAllActivity}
+            showStock={showStock}
+            startScan={startScan}
+            startManual={startManual}
+            navigate={navigate}
+            openItem={openItem}
+            quickUse={quickUse}
+            setOpenRecipe={setOpenRecipe}
           />
-          <small>A little care. Less waste.</small>
-        </a>
-        <span className="nav-caption">YOUR KITCHEN, CONNECTED</span>
-        <nav className="side-nav" aria-label="Main navigation">
-          {navItems.map((n) => (
+        )}
+        {page === "/inventory" && (
+          <InventoryPage
+            foods={foods}
+            stockList={stockList}
+            categories={categories}
+            search={search}
+            setSearch={setSearch}
+            searchRef={searchRef}
+            filter={filter}
+            setFilter={setFilter}
+            openItem={openItem}
+            quickUse={quickUse}
+            startScan={startScan}
+          />
+        )}
+        {page === "/recipes" && (
+          <RecipesPage recipes={recipes} openRecipe={openRecipe} startCook={startCook} />
+        )}
+        {page === "/add" && (
+          <AddPage
+            importMode={importMode}
+            setImportMode={setImportMode}
+            uploadRef={uploadRef}
+            handleReceipt={handleReceipt}
+            scan={scan}
+            fileName={fileName}
+            askCloudNow={askCloudNow}
+            rows={rows}
+            setRows={setRows}
+            setRow={setRow}
+            suggestFor={suggestFor}
+            triedSave={triedSave}
+            saveAll={saveAll}
+          />
+        )}
+        {page === "/settings" && (
+          <SettingsPage
+            user={user}
+            initial={initial}
+            sync={sync}
+            openLogin={openLogin}
+            kitchens={kitchens}
+            kitchen={kitchen}
+            setKitchen={setKitchen}
+            setNewKitchen={setNewKitchen}
+            setModal={setModal}
+            learning={learning}
+            setLearning={setLearning}
+            setToast={setToast}
+          />
+        )}
+      </main>
+
+      <nav className="tabbar" aria-label="Main navigation">
+        {navItems.map((n, i) => (
+          <Fragment key={n.path}>
+            {i === 2 && (
+              <button className="tab-add" aria-label="Add groceries" onClick={startScan}>
+                <Icon name="plus" size={26} />
+              </button>
+            )}
             <a
-              key={n.path}
               href={n.path}
               className={page === n.path || (isHome && n.path === "/dashboard") ? "active" : ""}
               onClick={(e) => {
@@ -379,367 +771,337 @@ export default function App() {
                 navigate(n.path);
               }}
             >
-              <Icon name={n.icon} />
+              <Icon name={n.icon} size={22} />
               <span>{n.label}</span>
-              {n.path === "/inventory" && <span className="nav-count">{foods.length}</span>}
-              {n.path === "/recipes" && <span className="ai-label">AI</span>}
             </a>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <div className="little-care">
-            <span className="care-icon">
-              <Icon name="leaf" size={26} />
-            </span>
-            <h3>
-              Good food deserves
-              <br />a second thought.
-            </h3>
-            <p>
-              A little planning makes a<br />
-              big difference.
-            </p>
-            <div className="care-line" />
-          </div>
-          <button
-            className={`sidebar-settings ${page === "/settings" ? "active" : ""}`}
-            onClick={() => navigate("/settings")}
-          >
-            <Icon name="settings" size={19} />
-            <span>Kitchen settings</span>
-          </button>
-          <div className="sidebar-profile">
-            <span className="avatar avatar-Y">N</span>
-            <div>
-              <strong>Nadia Ahmad</strong>
-              <small>Home cook, waste saver</small>
-            </div>
-            <span className="online-dot" />
-          </div>
-        </div>
-      </aside>
-      <div className="app-body">
-        <a
-          className="mobile-brand"
-          href="/dashboard"
-          aria-label="ExpiryMY home"
-          onClick={(e) => {
-            e.preventDefault();
-            navigate("/dashboard");
-          }}
-        >
-          <img src="/images/expirymy-logo.png" alt="ExpiryMY" width="720" height="160" />
-        </a>
-        <header className="topbar">
-          <div className="kitchen-control">
-            <button
-              className="kitchen-switch"
-              aria-expanded={switcher}
-              onClick={() => setSwitcher(!switcher)}
-            >
-              <Icon name="users" size={19} />
-              <span>{kitchen}</span>
-              <Icon name="chevron" size={16} />
-            </button>
-            <span className="header-family">A shared kitchen. A little less waste.</span>
-            {switcher && (
-              <div className="kitchen-menu">
-                {kitchens.map((k) => (
-                  <button
-                    key={k}
-                    onClick={() => {
-                      setKitchen(k);
-                      setSwitcher(false);
-                      setToast(`Viewing ${k}${k !== "Rumah Kita" ? " · sample inventory" : ""}`);
-                    }}
-                  >
-                    {k}
-                    {k === kitchen && <Icon name="check" size={18} />}
-                  </button>
-                ))}
-                <button onClick={() => navigate("/settings")}>
-                  <Icon name="plus" size={18} /> Manage kitchens
-                </button>
-              </div>
-            )}
-          </div>
-          <button className="header-settings" onClick={() => navigate("/settings")}>
-            <Icon name="settings" size={19} />
-            <span>Kitchen / Settings</span>
-          </button>
-        </header>
-        <main>
-          {isHome && (
-            <DashboardPage
-              soon={soon}
-              foods={foods}
-              activity={activity}
-              navigate={navigate}
-              setFilter={setFilter}
-              setTime={setTime}
-              setOpenRecipe={setOpenRecipe}
-              openAction={openAction}
-            />
-          )}
-          {page === "/inventory" && (
-            <InventoryPage
-              foods={foods}
-              search={search}
-              setSearch={setSearch}
-              filter={filter}
-              setFilter={setFilter}
-              navigate={navigate}
-              openAction={openAction}
-            />
-          )}
-          {page === "/recipes" && (
-            <RecipesPage
-              recipes={recipes}
-              shownRecipes={shownRecipes}
-              soon={soon}
-              time={time}
-              setTime={setTime}
-              openRecipe={openRecipe}
-              startCook={startCook}
-            />
-          )}
-          {page === "/add" && (
-            <AddPage
-              kitchen={kitchen}
-              importMode={importMode}
-              setImportMode={setImportMode}
-              rows={rows}
-              setRows={setRows}
-              fileName={fileName}
-              scan={scan}
-              handleReceipt={handleReceipt}
-              askCloudNow={askCloudNow}
-              saveAll={saveAll}
-              navigate={navigate}
-            />
-          )}
-          {page === "/reports" && <ReportsPage activity={activity} />}
-          {page === "/settings" && (
-            <SettingsPage
-              kitchen={kitchen}
-              kitchens={kitchens}
-              learning={learning}
-              setKitchen={setKitchen}
-              setModal={setModal}
-              setNewKitchen={setNewKitchen}
-              setLearning={setLearning}
-              setToast={setToast}
-            />
-          )}
-          <footer className="page-footer">
-            <span>
-              <Icon name="leaf" size={15} />A little care goes a long way.
-            </span>
-            <span>Made for Malaysian kitchens.</span>
-          </footer>
-        </main>
-      </div>
-      <nav className="bottom-nav" aria-label="Mobile navigation">
-        {navItems.map((n) => (
-          <a
-            href={n.path}
-            className={page === n.path || (isHome && n.path === "/dashboard") ? "active" : ""}
-            key={n.path}
-            onClick={(e) => {
-              e.preventDefault();
-              navigate(n.path);
-            }}
-          >
-            <Icon name={n.icon} size={23} />
-            <span>{n.label}</span>
-          </a>
+          </Fragment>
         ))}
       </nav>
+
       {toast && (
         <div className="toast" role="status">
-          <Icon name="check" size={20} />
           {toast}
-          <button aria-label="Dismiss notification" onClick={() => setToast("")}>
-            Dismiss
+          {undo?.toast === toast && (
+            <button
+              className="toast-undo"
+              onClick={() => {
+                setFoods(undo.foods);
+                setActivity(undo.activity);
+                setUndo(null);
+                setToast("");
+              }}
+            >
+              Undo
+            </button>
+          )}
+          <button aria-label="Dismiss" className="icon-btn" onClick={() => setToast("")}>
+            <Icon name="close" size={16} />
           </button>
         </div>
       )}
+
       {modal && (
         <Modal
           title={
             modal === "cook"
-              ? "A good meal. A little less waste."
+              ? (cooking?.title ?? "Cooked")
               : modal === "create"
-                ? "Create a family kitchen"
-                : modal === "join"
-                  ? "Join a kitchen"
-                  : `${modal === "use" ? "Use" : modal === "discard" ? "Discard" : "Edit"} ${selected?.name}`
+                ? "New kitchen"
+                : modal === "login"
+                  ? "Sign in"
+                  : modal === "signout"
+                    ? "Sign out?"
+                    : modal === "item"
+                      ? (selected?.name ?? "")
+                      : `${modal === "use" ? "Use" : modal === "discard" ? "Discard" : "Edit"} ${selected?.name}`
           }
           onClose={() => setModal(null)}
         >
-          {["use", "discard", "edit"].includes(modal) && selected && (
+          {modal === "item" && selected && selectedExpiry && (
+            <>
+              <div className="item-head">
+                <span className={`art ${selected.color}`}>
+                  <Icon name={selected.kind} size={40} />
+                </span>
+                <div>
+                  <span className={`pill ${selectedExpiry.tone}`}>{selectedExpiry.text}</span>
+                  <p className="muted">
+                    {selected.category} · {selected.storage}
+                  </p>
+                </div>
+              </div>
+              <div className="facts">
+                <div>
+                  <small>Qty</small>
+                  <strong>
+                    {selected.qty} {selected.unit}
+                  </strong>
+                </div>
+                <div>
+                  <small>Price</small>
+                  <strong>{rm(selected.price)}</strong>
+                </div>
+                <div>
+                  <small>Expiry</small>
+                  <strong>
+                    {selected.expires === null
+                      ? "—"
+                      : new Date(selected.expires).toLocaleDateString("en-MY", {
+                          day: "numeric",
+                          month: "short",
+                        })}
+                  </strong>
+                </div>
+              </div>
+              <div className="actions">
+                <Button onClick={() => openAction(selected, "use")}>
+                  <Icon name="check" size={18} /> Use
+                </Button>
+                <Button variant="outline" onClick={() => openAction(selected, "edit")}>
+                  <Icon name="edit" size={18} /> Edit
+                </Button>
+                <Button variant="danger" onClick={() => openAction(selected, "discard")}>
+                  <Icon name="trash" size={18} /> Discard
+                </Button>
+              </div>
+            </>
+          )}
+          {(modal === "use" || modal === "discard" || modal === "edit") && selected && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 saveStock();
               }}
             >
-              <p className="modal-description">
-                {modal === "edit"
-                  ? "Keep your kitchen details up to date."
-                  : `You have ${selected.qty} ${selected.unit} in your kitchen. ${modal === "discard" ? "Only discard food that is no longer safe to eat." : "How much did you use?"}`}
-              </p>
               {modal === "edit" && (
-                <label className="form-label">
-                  Item name
-                  <input value={editName} onChange={(e) => setEditName(e.target.value)} onFocus={selectAllOnFocus} autoCapitalize="off" autoCorrect="off" spellCheck={false} required />
-                </label>
-              )}
-              <label className="form-label">
-                {modal === "edit" ? "Quantity in stock" : "Quantity"} ({selected.unit})
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  onFocus={selectAllOnFocus}
-                  min="0.01"
-                  step="any"
-                  max={modal === "edit" ? undefined : selected.qty}
-                  value={quantityText}
-                  onChange={(e) => {
-                    setQuantityText(e.target.value);
-                    const parsed = Number.parseFloat(e.target.value);
-                    setQuantity(Number.isFinite(parsed) ? parsed : 0);
-                  }}
-                  required
-                />
-              </label>
-              {modal !== "edit" && (
-                <div className="remaining-stock">
-                  After this:{" "}
-                  <strong>
-                    {Math.max(0, selected.qty - quantity)} {selected.unit} left
-                  </strong>
-                </div>
-              )}
-              <Button
-                type="submit"
-                variant={modal === "discard" ? "danger" : "primary"}
-                className="full-width"
-              >
-                <Icon name={modal === "discard" ? "trash" : "check"} size={19} />
-                {modal === "edit"
-                  ? "Save changes"
-                  : modal === "use"
-                    ? "Confirm & update stock"
-                    : "Confirm discard"}
-              </Button>
-            </form>
-          )}
-          {modal === "cook" && cooking && (
-            <>
-              <p className="modal-description">
-                You made {cooking.title.toLowerCase()}. Check how much you actually used,
-                and we’ll update your kitchen.
-              </p>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  confirmCook();
-                }}
-              >
-                <div className="cook-table">
-                  <div className="cook-table-head">
-                    <span>Ingredient</span>
-                    <span>Before</span>
-                    <span>Used</span>
-                    <span>After</span>
-                  </div>
-                  {cooking.ingredients.map((item) => {
-                    const f = foods.find((f) => f.id === item.foodId);
-                    if (!f) return null;
-                    return (
-                      <div className="cook-table-row" key={f.id}>
-                        <span>
-                          <strong>{f.name}</strong>
-                          <small>{f.unit}</small>
-                        </span>
-                        <span>{f.qty}</span>
-                        <input
-                          aria-label={`${f.name} quantity used`}
-                          type="text"
-                          inputMode="decimal"
-                          onFocus={selectAllOnFocus}
-                          min="0"
-                          max={f.qty}
-                          step="any"
-                          value={usedText[f.id] ?? String(used[f.id] ?? 0)}
-                          onChange={(e) => {
-                            setUsedText((u) => ({ ...u, [f.id]: e.target.value }));
-                            const parsed = Number.parseFloat(e.target.value);
-                            setUsed((u) => ({
-                              ...u,
-                              [f.id]: Number.isFinite(parsed) ? parsed : 0,
-                            }));
-                          }}
-                        />
-                        <strong>{Math.max(0, f.qty - (used[f.id] || 0))}</strong>
-                      </div>
-                    );
-                  })}
-                </div>
-                <p className="small-note">
-                  Only available ingredients are deducted. Missing ingredients won’t change your
-                  stock.
-                </p>
-                <Button type="submit" className="full-width">
-                  <Icon name="check" size={19} />
-                  Confirm & deduct stock
-                </Button>
-              </form>
-            </>
-          )}
-          {(modal === "create" || modal === "join") && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (modal === "join") {
-                  if (newKitchen.toUpperCase() !== "RUMAH24") {
-                    setToast("Try the demo invite code RUMAH24.");
-                    return;
-                  }
-                  setKitchen("Rumah Kita");
-                  setToast("You’re already a member of Rumah Kita.");
-                  setModal(null);
-                  return;
-                }
-                if (!newKitchen.trim()) return;
-                setKitchens((ks) => [...ks, newKitchen.trim()]);
-                setKitchen(newKitchen.trim());
-                setModal(null);
-                setToast("Your demo kitchen is ready.");
-              }}
-            >
-              <p className="modal-description">
-                {modal === "create"
-                  ? "Give your shared kitchen a name that feels like home."
-                  : "Ask your family for their kitchen’s invite code. Try RUMAH24 in this demo."}
-              </p>
-              <label className="form-label">
-                {modal === "create" ? "Kitchen name" : "Invite code"}
-                <input
-                  value={newKitchen}
+                <label className="field">
+                  Name
+                  <input
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
                     onFocus={selectAllOnFocus}
                     autoCapitalize="off"
                     autoCorrect="off"
                     spellCheck={false}
-                  onChange={(e) => setNewKitchen(e.target.value)}
-                  placeholder={modal === "create" ? "e.g. Our happy kitchen" : "Enter invite code"}
+                    required
+                  />
+                </label>
+              )}
+              <div className="field">
+                <span>
+                  {modal === "edit" ? "In stock" : "Quantity"} ({selected.unit})
+                </span>
+                <div className="stepper">
+                  <button
+                    type="button"
+                    aria-label="Less"
+                    disabled={quantity <= 1}
+                    onClick={() => setQuantity((q) => Math.max(1, +(q - 1).toFixed(3)))}
+                  >
+                    −
+                  </button>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    aria-label="Quantity"
+                    min="0.01"
+                    step="any"
+                    max={modal === "edit" ? undefined : selected.qty}
+                    value={quantityText}
+                    onChange={(e) => setQuantityText(e.target.value)}
+                    onFocus={selectAllOnFocus}
+                    required
+                  />
+                  <button
+                    type="button"
+                    aria-label="More"
+                    disabled={modal !== "edit" && quantity + 1 > selected.qty}
+                    onClick={() => setQuantity((q) => +(q + 1).toFixed(3))}
+                  >
+                    +
+                  </button>
+                </div>
+                {modal !== "edit" && selected.qty > 1 && (
+                  <button
+                    type="button"
+                    className="link all-link"
+                    onClick={() => setQuantity(selected.qty)}
+                  >
+                    All {selected.qty} {selected.unit}
+                  </button>
+                )}
+              </div>
+              {modal !== "edit" && (
+                <p className="muted note">
+                  {Math.max(0, selected.qty - quantity)} {selected.unit} left after this
+                </p>
+              )}
+              <Button
+                type="submit"
+                variant={modal === "discard" ? "danger" : "primary"}
+                className="full"
+              >
+                {modal === "edit" ? "Save" : modal === "use" ? "Use" : "Discard"}
+              </Button>
+            </form>
+          )}
+          {modal === "cook" && cooking && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                confirmCook();
+              }}
+            >
+              <div className="cook-table">
+                {cooking.ingredients.map((item) => {
+                  const f = foods.find((f) => f.id === item.foodId);
+                  if (!f) return null;
+                  return (
+                    <label className="cook-row" key={f.id}>
+                      <span>
+                        <strong>{f.name}</strong>
+                        <small className="muted">
+                          {f.qty} {f.unit} in stock
+                        </small>
+                      </span>
+                      <input
+                        aria-label={`${f.name} quantity used`}
+                        type="text"
+                        inputMode="decimal"
+                        onFocus={selectAllOnFocus}
+                        value={usedText[f.id] ?? String(used[f.id] ?? 0)}
+                        onChange={(e) => {
+                          setUsedText((u) => ({ ...u, [f.id]: e.target.value }));
+                          const parsed = Number.parseFloat(e.target.value);
+                          setUsed((u) => ({ ...u, [f.id]: Number.isFinite(parsed) ? parsed : 0 }));
+                        }}
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+              <Button type="submit" className="full">
+                <Icon name="check" size={18} /> Update stock
+              </Button>
+            </form>
+          )}
+          {modal === "login" && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!authBusy) submitAuth();
+              }}
+            >
+              <div className="segmented">
+                {(
+                  [
+                    ["signin", "Sign in"],
+                    ["signup", "Create account"],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    type="button"
+                    key={mode}
+                    className={authMode === mode ? "selected" : ""}
+                    onClick={() => {
+                      setAuthMode(mode);
+                      setAuthError("");
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="field">
+                Email
+                <input
+                  type="email"
+                  inputMode="email"
+                  autoComplete="email"
+                  placeholder="you@email.com"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
                   required
                 />
               </label>
-              <Button type="submit" className="full-width">
-                {modal === "create" ? "Create kitchen" : "Join kitchen"}
-                <Icon name="arrow" size={19} />
+              <label className="field">
+                Password
+                <span className="password">
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    autoComplete={authMode === "signin" ? "current-password" : "new-password"}
+                    placeholder={authMode === "signup" ? "At least 6 characters" : ""}
+                    minLength={6}
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="show-password"
+                    onClick={() => setShowPassword((v) => !v)}
+                  >
+                    {showPassword ? "Hide" : "Show"}
+                  </button>
+                </span>
+              </label>
+              {authError && (
+                <p className="error" role="alert">
+                  {authError}
+                </p>
+              )}
+              <Button type="submit" className="full">
+                {authBusy ? "Please wait…" : authMode === "signin" ? "Sign in" : "Create account"}
+              </Button>
+              {googleEnabled && (
+                <>
+                  <div className="or">or</div>
+                  <Button variant="outline" className="full" onClick={signInWithGoogle}>
+                    <span className="g-logo" aria-hidden="true">
+                      G
+                    </span>
+                    Continue with Google
+                  </Button>
+                </>
+              )}
+            </form>
+          )}
+          {modal === "signout" && (
+            <>
+              <p className="muted">
+                Your kitchen is saved to your account and removed from this device.
+              </p>
+              <Button variant="danger" className="full" onClick={signOut}>
+                Sign out
+              </Button>
+            </>
+          )}
+          {modal === "create" && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const name = newKitchen.trim();
+                if (!name) return;
+                if (kitchens.includes(name)) {
+                  setToast(`${name} already exists`);
+                  return;
+                }
+                setKitchens((ks) => [...ks, name]);
+                setKitchen(name);
+                setModal(null);
+              }}
+            >
+              <label className="field">
+                Name
+                <input
+                  value={newKitchen}
+                  onChange={(e) => setNewKitchen(e.target.value)}
+                  placeholder="e.g. Rumah"
+                  required
+                />
+              </label>
+              <Button type="submit" className="full">
+                Create
               </Button>
             </form>
           )}

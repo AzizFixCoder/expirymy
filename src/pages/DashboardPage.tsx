@@ -1,263 +1,258 @@
-import { Icon, Button, SectionHead } from "../components/ui";
+import type { Dispatch, SetStateAction } from "react";
+import type { ChefRecipe } from "../ai/chef";
 import { ActivityList } from "../components/ActivityList";
-import { FoodArt, Status, type Food } from "../lib/foods";
-import type { Activity } from "../lib/activity";
+import { FoodCard, RecipeArt } from "../components/FoodCard";
+import { Icon, SectionHead, type IconName } from "../components/ui";
+import type { Activity, ReportTotals } from "../lib/activity";
+import { byUrgency, rm, type Food, type Tone } from "../lib/foods";
 
 export function DashboardPage({
-  soon,
   foods,
+  soon,
+  expiredCount,
+  stockValue,
+  categories,
+  categoryStats,
+  recipes,
+  totals,
   activity,
+  showAllActivity,
+  setShowAllActivity,
+  showStock,
+  startScan,
+  startManual,
   navigate,
-  setFilter,
-  setTime,
+  openItem,
+  quickUse,
   setOpenRecipe,
-  openAction,
 }: {
-  soon: Food[];
   foods: Food[];
+  soon: Food[];
+  expiredCount: number;
+  stockValue: number;
+  categories: [string, IconName][];
+  categoryStats: { name: string; icon: IconName; count: number; soon: number }[];
+  recipes: ChefRecipe[];
+  totals: ReportTotals;
   activity: Activity[];
+  showAllActivity: boolean;
+  setShowAllActivity: Dispatch<SetStateAction<boolean>>;
+  showStock: (filter: string) => void;
+  startScan: () => void;
+  startManual: () => void;
   navigate: (path: string) => void;
-  setFilter: (f: string) => void;
-  setTime: (t: string) => void;
+  openItem: (food: Food) => void;
+  quickUse: (food: Food) => void;
   setOpenRecipe: (id: string) => void;
-  openAction: (food: Food, action: "use" | "discard" | "edit") => void;
 }) {
-  const stat = (n: number) => n.toString().padStart(2, "0");
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">
-            <Icon name="sun" size={16} /> A FRESH START, EVERY DAY
-          </div>
-          <h1>
-            A happy kitchen starts here<span className="heading-dot">.</span>
-          </h1>
-        </div>
-        <span className="date-label">
-          Monday, 12 May <span>Made for your everyday</span>
-        </span>
-      </div>
-      <div className="overview-grid">
-        <button
-          className="overview-card amber"
-          onClick={() => {
-            setFilter("Expiring soon");
-            navigate("/inventory");
-          }}
-        >
-          <div className="stat-label">
-            <span>Expiring soon</span>
-            <span className="stat-icon">
-              <Icon name="clock" size={21} />
-            </span>
-          </div>
-          <div className="stat-number">
-            {stat(soon.length)}
-            <span>items</span>
-          </div>
-          <div className="stat-foot">
-            A little attention today <Icon name="arrow" size={17} />
-          </div>
-        </button>
-        <button
-          className="overview-card red"
-          onClick={() => {
-            setFilter("Expired");
-            navigate("/inventory");
-          }}
-        >
-          <div className="stat-label">
-            <span>Expired</span>
-            <span className="stat-icon">
-              <Icon name="stock" size={21} />
-            </span>
-          </div>
-          <div className="stat-number">
-            {stat(foods.filter((f) => f.days !== null && f.days < 0).length)}
-            <span>item</span>
-          </div>
-          <div className="stat-foot">
-            Time for a kitchen check <Icon name="arrow" size={17} />
-          </div>
-        </button>
-        <button
-          className="overview-card white"
-          onClick={() => {
-            setFilter("All");
-            navigate("/inventory");
-          }}
-        >
-          <div className="stat-label">
-            <span>Total stock</span>
-            <span className="stat-icon">
-              <Icon name="stock" size={21} />
-            </span>
-          </div>
-          <div className="stat-number">
-            {stat(foods.length)}
-            <span>items</span>
-          </div>
-          <div className="stat-foot">
-            Good things in your kitchen <Icon name="arrow" size={17} />
-          </div>
-        </button>
-      </div>
-      <div className="dashboard-columns">
-        <div className="dashboard-left">
-          <section>
-            <SectionHead
-              title="Use these first"
-
-              action={
-                <button
-                  className="text-button"
-                  onClick={() => {
-                    setFilter("Expiring soon");
-                    navigate("/inventory");
-                  }}
-                >
-                  View stock <Icon name="arrow" size={17} />
-                </button>
-              }
-            />
-            <div className="priority-list">
-              {soon.slice(0, 3).map((food) => (
-                <article className="priority-card" key={food.id}>
-                  <FoodArt food={food} />
-                  <div className="priority-info">
-                    <h3>{food.name}</h3>
-                    <p>
-                      {food.qty} {food.unit}
-                      <span className="dot-separator">·</span>
-                      {food.detail.split(" · ")[1]}
-                    </p>
-                    <Status days={food.days} />
-                  </div>
-                  <div className="priority-actions">
-                    <Button variant="outline" onClick={() => openAction(food, "use")}>
-                      <Icon name="check" size={17} />
-                      Use
-                    </Button>
-                    <Button
-                      variant="sage"
-                      onClick={() => {
-                        setTime("All recipes");
-                        navigate("/recipes");
-                      }}
-                    >
-                      <Icon name="chef" size={18} />
-                      Cook
-                    </Button>
-                  </div>
-                </article>
-              ))}
-              {soon.length === 0 && (
-                <div className="empty-state">
-                  <Icon name="check" size={32} />
-                  <h3>All fresh, all good.</h3>
-                  <p>Nothing needs using soon.</p>
+      {(() => {
+        const total = foods.length;
+        const fresh = total - soon.length - expiredCount;
+        const a = total ? (100 * fresh) / total : 0;
+        const b = total ? (100 * (fresh + soon.length)) / total : 0;
+        const legend: [Tone, string, number, string][] = [
+          ["fresh", "Fresh", fresh, "All"],
+          ["soon", "Use soon", soon.length, "Expiring"],
+          ["expired", "Expired", expiredCount, "Expired"],
+        ];
+        return (
+          <section className="hero" aria-label="Kitchen health">
+            <div className="hero-top">
+              <span className="hero-label">Kitchen health</span>
+              <span className="hero-meta">
+                {total} items · {rm(stockValue)}
+              </span>
+            </div>
+            <div className="hero-body">
+              <div
+                className="ring"
+                role="img"
+                aria-label={total ? `${Math.round(a)}% of your food is fresh` : "No food yet"}
+                style={
+                  total
+                    ? {
+                        background: `conic-gradient(var(--fresh) 0 ${a}%, var(--soon) ${a}% ${b}%, var(--expired) ${b}% 100%)`,
+                      }
+                    : undefined
+                }
+              >
+                <div className="ring-inner">
+                  <strong>{total ? `${Math.round(a)}%` : "0"}</strong>
+                  <small>{total ? "fresh" : "items"}</small>
                 </div>
-              )}
+              </div>
+              <div className="hero-legend">
+                {legend.map(([tone, label, n, f]) => (
+                  <button key={tone} onClick={() => showStock(f)} disabled={!total}>
+                    <i className={`lg ${tone}`} />
+                    <span>{label}</span>
+                    <b>{n}</b>
+                  </button>
+                ))}
+              </div>
             </div>
           </section>
-          <div className="waste-note">
-            <span className="note-icon">
-              <Icon name="leaf" size={22} />
-            </span>
-            <p>
-              Every ingredient used is a little win.
-              <br />
-              <strong>You’re making room for less waste.</strong>
-            </p>
-            <span className="note-sprig">
-              <Icon name="leaf" size={46} />
-            </span>
+        );
+      })()}
+
+      <div className="quick-actions">
+        <button className="qa primary" onClick={startScan}>
+          <span className="qa-icon">
+            <Icon name="camera" size={22} />
+          </span>
+          Scan
+        </button>
+        <button className="qa" onClick={startManual}>
+          <span className="qa-icon">
+            <Icon name="edit" size={22} />
+          </span>
+          Manual
+        </button>
+        <button className="qa" onClick={() => navigate("/recipes")}>
+          <span className="qa-icon">
+            <Icon name="chef" size={22} />
+          </span>
+          AI Chef
+        </button>
+      </div>
+
+      {foods.length > 0 && (
+        <>
+          <SectionHead title="Use first" action="view all" onAction={() => showStock("All")} />
+          {categories.length > 1 && (
+            <div className="chips">
+              {categories.map(([c, icon]) => (
+                <button className="chip" key={c} onClick={() => showStock(`cat:${c}`)}>
+                  <Icon name={icon} size={18} />
+                  {c}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="grid">
+            {[...foods]
+              .sort(byUrgency)
+              .slice(0, 4)
+              .map((f) => (
+                <FoodCard
+                  key={f.id}
+                  food={f}
+                  onOpen={() => openItem(f)}
+                  onUse={() => quickUse(f)}
+                />
+              ))}
           </div>
-        </div>
-        <div className="dashboard-right">
-          <section className="quick-actions">
-            <SectionHead title="What’s cooking today?" />
-            <Button className="large-action" onClick={() => navigate("/add")}>
-              <span className="action-icon">
-                <Icon name="plus" size={24} />
-              </span>
-              <span>
-                Add groceries<small>Scan a receipt or add them yourself</small>
-              </span>
-              <Icon name="arrow" size={20} />
-            </Button>
-            <Button
-              variant="terracotta"
-              className="large-action"
-              onClick={() => navigate("/recipes")}
-            >
-              <span className="action-icon">
-                <Icon name="chef" size={25} />
-              </span>
-              <span>
-                Cook with AI Chef<small>A good meal from what you have</small>
-              </span>
-              <Icon name="arrow" size={20} />
-            </Button>
-          </section>
-          <section className="recipe-feature">
-            <img
-              src="/images/french-toast.png"
-              alt="Golden French toast with banana and blueberries on a ceramic plate"
-            />
-            <div className="recipe-feature-overlay">
-              <span className="feature-tag">
-                <Icon name="chef" size={14} /> A LITTLE INSPIRATION
-              </span>
-              <h3>
-                Good morning,
-                <br />
-                golden toast.
-              </h3>
-              <p>Your roti’s next delicious chapter.</p>
+        </>
+      )}
+
+      {recipes.length > 0 && (
+        <>
+          <SectionHead title="AI Chef" action="view all" onAction={() => navigate("/recipes")} />
+          <div className="grid">
+            {recipes.slice(0, 2).map((r) => (
               <button
+                className="card mini-recipe"
+                key={r.id}
                 onClick={() => {
-                  setOpenRecipe("french-toast");
+                  setOpenRecipe(r.id);
                   navigate("/recipes");
                 }}
               >
-                Let’s make it <Icon name="arrow" size={17} />
+                <RecipeArt recipe={r} size={44} />
+                <span className="card-name">{r.title}</span>
+                <span className="card-foot">
+                  <span>
+                    <Icon name="clock" size={14} /> {r.minutes} min
+                  </span>
+                  {r.ingredients.some((i) => i.soon) && (
+                    <span className="pill soon">Use first</span>
+                  )}
+                </span>
               </button>
-            </div>
-            <span className="recipe-time">
-              <Icon name="clock" size={14} />
-              15 min
-            </span>
-          </section>
-        </div>
-      </div>
-      <section className="recent-section">
-        <SectionHead
-          title="A kitchen we care for, together"
-          action={
-            <button className="text-button" onClick={() => navigate("/reports")}>
-              All activity <Icon name="arrow" size={17} />
-            </button>
-          }
-        />
-        <div className="recent-panel">
-          <div className="recent-intro">
-            <div className="avatar-stack">
-              <span className="avatar avatar-Y">N</span>
-              <span className="avatar avatar-A">A</span>
-              <span className="avatar avatar-third">R</span>
-            </div>
-            <h3>
-              Little updates.
-              <br />
-              One shared kitchen.
-            </h3>
-            <span>Here’s what’s been happening.</span>
+            ))}
           </div>
-          <ActivityList activity={activity} />
+        </>
+      )}
+
+      <SectionHead title="Insights" />
+      <div className="bento">
+        <div className="tile good">
+          <span className="tile-icon">
+            <Icon name="check" size={18} />
+          </span>
+          <small>Used</small>
+          <strong>{rm(totals.value)}</strong>
+          <span>{totals.consumed} items</span>
         </div>
-      </section>
+        <div className="tile bad">
+          <span className="tile-icon">
+            <Icon name="trash" size={18} />
+          </span>
+          <small>Wasted</small>
+          <strong>{rm(totals.wasteValue)}</strong>
+          <span>{totals.wasted} items</span>
+        </div>
+        {totals.consumed + totals.wasted > 0 &&
+          (() => {
+            const usedPct = Math.round((100 * totals.consumed) / (totals.consumed + totals.wasted));
+            return (
+              <div className="tile wide">
+                <div className="split-head">
+                  <strong>{usedPct}%</strong>
+                  <span className="muted">used, not wasted</span>
+                </div>
+                <div
+                  className="split-bar"
+                  role="img"
+                  aria-label={`${usedPct}% used, ${100 - usedPct}% wasted`}
+                >
+                  <span style={{ width: `${usedPct}%` }} />
+                </div>
+              </div>
+            );
+          })()}
+        {categoryStats.length > 0 && (
+          <div className="tile wide breakdown">
+            <div className="split-head">
+              <strong>{categoryStats.length}</strong>
+              <span className="muted">
+                {categoryStats.length === 1 ? "category" : "categories"}
+              </span>
+            </div>
+            {categoryStats.map((c) => (
+              <button
+                className="breakdown-row"
+                key={c.name}
+                onClick={() => showStock(`cat:${c.name}`)}
+              >
+                <span className="breakdown-label">
+                  <Icon name={c.icon} size={16} />
+                  {c.name}
+                </span>
+                <span className="breakdown-bar">
+                  <span style={{ width: `${(100 * c.count) / categoryStats[0].count}%` }} />
+                  {c.soon > 0 && (
+                    <span
+                      className="soon"
+                      style={{ width: `${(100 * c.soon) / categoryStats[0].count}%` }}
+                    />
+                  )}
+                </span>
+                <span className="muted">{c.count}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <SectionHead
+        title="Activity"
+        action={activity.length > 5 ? (showAllActivity ? "less" : "view all") : undefined}
+        onAction={() => setShowAllActivity((v) => !v)}
+      />
+      <ActivityList activity={activity} limit={showAllActivity ? 50 : 5} />
     </>
   );
 }

@@ -13,6 +13,8 @@ export type Activity = {
   qty?: number;
   /** Estimated RM value consumed or discarded by this entry */
   value?: number;
+  /** The kitchen this happened in (each kitchen keeps its own history) */
+  kitchen?: string;
 };
 
 const STORAGE_KEY = "expirymy:activity";
@@ -49,7 +51,7 @@ export function makeActivity(
   action: string,
   food: string,
   type: ActivityType,
-  extra?: { qty?: number; value?: number },
+  extra?: { qty?: number; value?: number; kitchen?: string },
 ): Activity {
   return {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -69,7 +71,7 @@ export function addActivity(
   action: string,
   food: string,
   type: ActivityType,
-  extra?: { qty?: number; value?: number },
+  extra?: { qty?: number; value?: number; kitchen?: string },
 ): Activity[] {
   return [makeActivity(actor, action, food, type, extra), ...entries].slice(0, MAX_ENTRIES);
 }
@@ -120,107 +122,37 @@ export function reportTotals(entries: Activity[]): ReportTotals {
   return totals;
 }
 
-// ---- Supabase sync (fire-and-forget; localStorage is the source of truth
-// until auth/realtime land). No-ops when Supabase env vars are missing. ----
-const HOUSEHOLD_KEY = "expirymy:household-id";
-
-type SupabaseClient = {
-  from: (table: string) => {
-    insert: (rows: unknown) => PromiseLike<{ error: { message: string } | null }>;
-    select: (cols: string) => {
-      order: (col: string, opts: { ascending: boolean }) => {
-        limit: (n: number) => Promise<{ data: unknown[] | null; error: { message: string } | null }>;
-      };
-    };
-  };
-};
-
-let supabase: SupabaseClient | null | undefined;
-
-async function getSupabase(): Promise<SupabaseClient | null> {
-  if (supabase !== undefined) return supabase;
-  try {
-    const mod = await import("./supabase");
-    supabase = mod.supabase as unknown as SupabaseClient;
-  } catch {
-    supabase = null; // env vars missing — stay offline
-  }
-  return supabase;
-}
-
-/** Returns the cached household id, creating the household row if needed. */
-export async function ensureHousehold(name: string): Promise<string | null> {
-  const client = await getSupabase();
-  if (!client) return null;
-  try {
-    const cached = localStorage.getItem(HOUSEHOLD_KEY);
-    if (cached) return cached;
-    const { error } = await client.from("households").insert({ name });
-    if (error) throw new Error(error.message);
-    // fetch the id back (no returning support through this minimal surface)
-    const { data, error: err2 } = await client
-      .from("households")
-      .select("id")
-      .order("created_at", { ascending: false })
-      .limit(1);
-    if (err2 || !data?.length) throw new Error(err2?.message ?? "no household returned");
-    const id = (data[0] as { id: string }).id;
-    localStorage.setItem(HOUSEHOLD_KEY, id);
-    return id;
-  } catch {
-    return null;
-  }
-}
-
-/** Best-effort insert of one activity entry. Resolves false on any failure. */
-export async function pushActivity(entry: Activity, householdId: string): Promise<boolean> {
-  const client = await getSupabase();
-  if (!client) return false;
-  try {
-    const { error } = await client.from("activity_logs").insert({
-      client_id: entry.id,
-      household_id: householdId,
-      actor: entry.actor,
-      action: entry.action,
-      food: entry.food,
-      type: entry.type,
-      qty: entry.qty,
-      value: entry.value,
-      at: entry.at,
+/**
+ * Accepts history saved by any earlier version (numeric ids or times, no actor
+ * or kitchen) and returns it in the current shape, newest first.
+ */
+export function normalizeActivity(entries: unknown[], defaultKitchen: string): Activity[] {
+  const out: Activity[] = [];
+  for (const raw of entries) {
+    const a = raw as Record<string, unknown>;
+    if (!a || typeof a.type !== "string") continue;
+    const at =
+      typeof a.at === "number"
+        ? new Date(a.at).toISOString()
+        : typeof a.at === "string"
+          ? a.at
+          : new Date().toISOString();
+    const actor = typeof a.actor === "string" ? a.actor : "You";
+    out.push({
+      id: String(a.id ?? `${Date.parse(at)}-${out.length}`),
+      actor,
+      action: String(a.action ?? ""),
+      food: String(a.food ?? ""),
+      at,
+      type: a.type as ActivityType,
+      initials: typeof a.initials === "string" ? a.initials : initialsFor(actor),
+      qty: typeof a.qty === "number" ? a.qty : typeof a.items === "number" ? a.items : undefined,
+      value: typeof a.value === "number" ? a.value : undefined,
+      kitchen: typeof a.kitchen === "string" ? a.kitchen : defaultKitchen,
     });
-    if (error) throw new Error(error.message);
-    return true;
-  } catch {
-    return false;
   }
+  return out.sort((x, y) => y.at.localeCompare(x.at));
 }
 
-/** Loads remote activity for the household, newest first. Null when offline. */
-export async function fetchActivity(householdId: string): Promise<Activity[] | null> {
-  const client = await getSupabase();
-  if (!client) return null;
-  try {
-    const { data, error } = await client
-      .from("activity_logs")
-      .select("*")
-      .order("at", { ascending: false })
-      .limit(MAX_ENTRIES);
-    if (error) throw new Error(error.message);
-    return (data ?? []).map((row) => {
-      const r = row as Record<string, unknown>;
-      return {
-        id: (r.client_id as string) ?? String(r.id),
-        actor: (r.actor as string) ?? "Someone",
-        action: (r.action as string) ?? "",
-        food: (r.food as string) ?? "",
-        at: (r.at as string) ?? new Date().toISOString(),
-        type: (r.type as string) as Activity["type"],
-        initials: initialsFor((r.actor as string) ?? "?"),
-        qty: (r.qty as number | null) ?? undefined,
-        value: (r.value as number | null) ?? undefined,
-      };
-    });
-  } catch {
-    return null;
-  }
-}
+// Cloud copies of the history travel with the signed-in user's kitchen
+// (src/lib/sync.ts), protected by Row Level Security per user.

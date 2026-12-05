@@ -1,111 +1,80 @@
-import { Icon, Button } from "../components/ui";
-import { selectAllOnFocus } from "../components/inputBehaviors";
-import { FoodArt, Status, type Food } from "../lib/foods";
+import type { RefObject } from "react";
+import { FoodCard } from "../components/FoodCard";
+import { Button, Icon, type IconName } from "../components/ui";
+import { STOCK_FILTERS, type Food } from "../lib/foods";
 
 export function InventoryPage({
   foods,
+  stockList,
+  categories,
   search,
   setSearch,
+  searchRef,
   filter,
   setFilter,
-  navigate,
-  openAction,
+  openItem,
+  quickUse,
+  startScan,
 }: {
   foods: Food[];
+  stockList: Food[];
+  categories: [string, IconName][];
   search: string;
-  setSearch: (s: string) => void;
+  setSearch: (value: string) => void;
+  searchRef: RefObject<HTMLInputElement | null>;
   filter: string;
-  setFilter: (f: string) => void;
-  navigate: (path: string) => void;
-  openAction: (food: Food, action: "use" | "discard" | "edit") => void;
+  setFilter: (value: string) => void;
+  openItem: (food: Food) => void;
+  quickUse: (food: Food) => void;
+  startScan: () => void;
 }) {
-  const matches = (f: Food) =>
-    f.name.toLowerCase().includes(search.toLowerCase()) &&
-    (filter === "All" ||
-      (filter === "Expiring soon" && f.days !== null && f.days >= 0 && f.days <= 3) ||
-      (filter === "Expired" && f.days !== null && f.days < 0) ||
-      (filter === "Review later" && f.days === null));
-  const visible = foods.filter(matches);
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">KNOW WHAT YOU HAVE</div>
-          <h1>
-            Your kitchen stock<span className="heading-dot">.</span>
-          </h1>
-        </div>
-        <Button onClick={() => navigate("/add")}>
-          <Icon name="plus" size={20} />
-          Add groceries
-        </Button>
-      </div>
-      <div className="search-field">
-        <Icon name="search" />
+      <h1 className="page-title">Stock</h1>
+      <label className="search">
+        <Icon name="search" size={20} />
         <input
+          ref={searchRef}
           aria-label="Search food"
-          placeholder="Search food..."
+          placeholder="Search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          onFocus={selectAllOnFocus}
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
         />
-        <span>{foods.length} items in your kitchen</span>
-      </div>
-      <div className="filter-row">
-        {["All", "Expiring soon", "Expired", "Review later"].map((f) => (
+      </label>
+      <div className="chips">
+        {STOCK_FILTERS.map((f) => (
           <button
-            className={`filter-chip ${filter === f ? "selected" : ""}`}
-            onClick={() => setFilter(f)}
+            className={`chip ${filter === f ? "selected" : ""}`}
             key={f}
+            onClick={() => setFilter(f)}
           >
             {f}
-            {f === "All" && <span>{foods.length}</span>}
+          </button>
+        ))}
+        {categories.map(([c, icon]) => (
+          <button
+            className={`chip ${filter === `cat:${c}` ? "selected" : ""}`}
+            key={c}
+            onClick={() => setFilter(`cat:${c}`)}
+          >
+            <Icon name={icon} size={18} />
+            {c}
           </button>
         ))}
       </div>
-      <div className="inventory-grid">
-        {visible.map((f) => (
-          <article className="inventory-card" key={f.id}>
-            <div className="inventory-top">
-              <FoodArt food={f} />
-              <Status days={f.days} />
-            </div>
-            <h3>{f.name}</h3>
-            <p>{f.detail}</p>
-            <div className="stock-details">
-              <strong>
-                {f.qty} {f.unit}
-              </strong>
-              <span>RM {f.price.toFixed(2)}</span>
-            </div>
-            <div className="expiry-date">
-              <Icon name="clock" size={16} />
-              {f.days === null
-                ? "Expiry date not set"
-                : `Expiry: ${new Date(Date.now() + f.days * 86400000).toLocaleDateString("en-MY", { day: "numeric", month: "short", year: "numeric" })}`}
-            </div>
-            <div className="stock-actions">
-              <Button variant="sage" onClick={() => openAction(f, "use")}>
-                <Icon name="check" size={17} /> Use
-              </Button>
-              <Button variant="outline" onClick={() => openAction(f, "discard")}>
-                <Icon name="trash" size={16} /> Discard
-              </Button>
-              <Button variant="outline" onClick={() => openAction(f, "edit")}>
-                <Icon name="edit" size={16} /> Edit
-              </Button>
-            </div>
-          </article>
-        ))}
-      </div>
-      {!visible.length && (
-        <div className="empty-state">
-          <Icon name="stock" size={35} />
-          <h3>No items here</h3>
-          <p>Try another search or add some groceries.</p>
+      {stockList.length ? (
+        <div className="grid">
+          {stockList.map((f) => (
+            <FoodCard key={f.id} food={f} onOpen={() => openItem(f)} onUse={() => quickUse(f)} />
+          ))}
+        </div>
+      ) : (
+        <div className="empty">
+          <Icon name="stock" size={30} />
+          <p>{foods.length ? "No items here" : "Your kitchen is empty"}</p>
+          <Button onClick={startScan}>
+            <Icon name="plus" size={18} /> Add groceries
+          </Button>
         </div>
       )}
     </>

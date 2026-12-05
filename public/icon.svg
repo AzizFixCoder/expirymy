@@ -1,1 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" rx="42" fill="#faf8f5"/><image href="/images/expirymy-mark.png" x="27" y="29" width="138" height="134"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>ExpiryMY</title>
+  <rect width="512" height="512" rx="116" fill="#111111"/>
+  <!-- Leaf: freshness. Its veins are clock hands: time left. -->
+  <g transform="translate(256 256) scale(1.12) translate(-239 -273)">
+    <path d="M150 362C150 210 210 150 362 150C362 302 302 362 150 362Z" fill="#ffffff"/>
+    <path d="M150 362 116 396" stroke="#ffffff" stroke-width="26" stroke-linecap="round"/>
+    <path d="M256 256 318 194M256 256 290 290" stroke="#111111" stroke-width="24" stroke-linecap="round"/>
+    <circle cx="256" cy="256" r="19" fill="#1f9d55"/>
+  </g>
+</svg>
