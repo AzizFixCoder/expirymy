@@ -1,5 +1,47 @@
-import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ChangeEvent, ReactNode } from "react";
+import { recommendRecipes, type ChefRecipe } from "./ai/chef";
+import { matchFood } from "./ai/foodDictionary";
+import {
+  clearLearning,
+  learnCooked,
+  learnFromSaved,
+  learningSummary,
+  loadLearning,
+  memoryFrom,
+  saveLearning,
+  type LearningData,
+} from "./ai/learning";
+import type { ReceiptRow } from "./ai/receiptParser";
+import { askCloud, scanReceipt, type ScanResult } from "./ai/receiptScanner";
+import type { ScanQuality } from "./ai/scanQuality";
+
+/** A review row; scanId marks rows from one scan, so a re-read can replace them. */
+type Row = ReceiptRow & { scanId?: number };
+
+const emptyRow = (): Row => ({
+  name: "",
+  qty: "1",
+  unit: "pcs",
+  cost: "",
+  date: "",
+  unknown: true,
+});
+
+type ScanState =
+  | { status: "idle" }
+  | { status: "scanning"; stage: string; percent: number }
+  | {
+      status: "done";
+      found: number;
+      matched: number;
+      quality: ScanQuality;
+      total: number | null;
+      source: "device" | "cloud";
+      canAskCloud: boolean;
+      cloudNote?: string;
+    }
+  | { status: "error"; message: string; canAskCloud?: boolean; cloudNote?: string };
 
 type IconName =
   | "home"
@@ -409,13 +451,19 @@ export default function App() {
   const [quantity, setQuantity] = useState(1);
   const [editName, setEditName] = useState("");
   const [newKitchen, setNewKitchen] = useState("");
-  const [recipe, setRecipe] = useState(0);
+  const [openRecipe, setOpenRecipe] = useState("");
+  const [cooking, setCooking] = useState<ChefRecipe | null>(null);
   const [time, setTime] = useState("All recipes");
   const [importMode, setImportMode] = useState("Scan receipt");
-  const [rows, setRows] = useState([
-    { name: "", qty: "1", unit: "pcs", cost: "", date: "", unknown: true },
-  ]);
+  const [rows, setRows] = useState<Row[]>([emptyRow()]);
+  const lastScan = useRef<{ id: number; file: File; result: ScanResult } | null>(null);
   const [fileName, setFileName] = useState("");
+  const [scan, setScan] = useState<ScanState>({ status: "idle" });
+  const [learning, setLearning] = useState<LearningData>(() => loadLearning());
+  const updateLearning = (next: LearningData) => {
+    saveLearning(next);
+    setLearning(next);
+  };
   const [used, setUsed] = useState<Record<number, number>>({});
   const [savedTotals, setSavedTotals] = useState({
     consumed: 18,
@@ -484,64 +532,106 @@ export default function App() {
     }
     setModal(null);
   };
-  const recipes = [
-    {
-      title: "Golden French toast",
-      subtitle: "A little less waste. A lovely breakfast.",
-      minutes: 15,
-      ingredients: [
-        { id: 1, qty: 3 },
-        { id: 2, qty: 2 },
-        { id: 3, qty: 100 },
-      ],
-      steps: [
-        "Whisk the eggs and milk in a shallow bowl.",
-        "Dip bread into the mixture on both sides.",
-        "Pan-fry with a little butter until golden. Serve warm.",
-      ],
-    },
-    {
-      title: "Fluffy scrambled eggs",
-      subtitle: "Simple, comforting, and ready in minutes.",
-      minutes: 10,
-      ingredients: [
-        { id: 2, qty: 3 },
-        { id: 3, qty: 50 },
-      ],
-      steps: [
-        "Whisk eggs with milk and a pinch of salt.",
-        "Warm a non-stick pan over low heat.",
-        "Gently stir the eggs until just set. Serve immediately.",
-      ],
-    },
-    {
-      title: "Creamy carrot soup",
-      subtitle: "Make something good from what you have.",
-      minutes: 30,
-      ingredients: [
-        { id: 5, qty: 2 },
-        { id: 3, qty: 150 },
-      ],
-      steps: [
-        "Peel, chop, and simmer carrots in water until soft.",
-        "Blend the carrots and a little cooking water until smooth.",
-        "Stir in milk, season, and warm gently before serving.",
-      ],
-    },
-  ];
-  const startCook = (index: number) => {
-    setRecipe(index);
+  // AI Chef: ranks the recipe dataset against the kitchen, soonest-to-expire first.
+  const recipes = useMemo(
+    () => recommendRecipes(foods, 6, { cooked: learning.cooked }),
+    [foods, learning.cooked],
+  );
+  const maxMinutes = time === "15 min or less" ? 15 : time === "30 min or less" ? 30 : Infinity;
+  const shownRecipes = recipes.filter((r) => r.minutes <= maxMinutes);
+  const startCook = (r: ChefRecipe) => {
+    setCooking(r);
     setUsed(
       Object.fromEntries(
-        recipes[index].ingredients.map((i) => [
-          i.id,
-          Math.min(i.qty, foods.find((f) => f.id === i.id)?.qty ?? 0),
-        ]),
+        r.ingredients
+          .filter((i) => i.foodId !== null)
+          .map((i) => [i.foodId!, Math.min(i.qty, foods.find((f) => f.id === i.foodId)?.qty ?? 0)]),
       ),
     );
     setModal("cook");
   };
+  /** Show a scan's rows for review, replacing rows from an earlier reading of the same photo. */
+  const showScan = (file: File, result: ScanResult) => {
+    const previous = lastScan.current?.file === file ? lastScan.current.id : undefined;
+    const id = Date.now();
+    lastScan.current = { id, file, result };
+    if (!result.rows.length) {
+      setScan({
+        status: "error",
+        message:
+          "We couldn’t find any groceries on this receipt. Try a sharper, flatter photo in good light, or add the items yourself.",
+        canAskCloud: result.source === "device",
+      });
+      return;
+    }
+    // Keep items typed by hand and from other receipts; drop the blank starter row.
+    setRows((rs) => [
+      ...rs.filter((r) => r.name.trim() && (previous === undefined || r.scanId !== previous)),
+      ...result.rows.map((r) => ({ ...r, scanId: id })),
+    ]);
+    setScan({
+      status: "done",
+      found: result.rows.length,
+      matched: result.rows.filter((r) => !r.unknown).length,
+      quality: result.quality,
+      total: result.total.matches ? result.total.receipt : null,
+      source: result.source,
+      canAskCloud: result.source === "device" && result.quality.needsSecondOpinion,
+    });
+  };
+  const handleReceipt = async (e: ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    setFileName(file.name);
+    setScan({ status: "scanning", stage: "Preparing photo", percent: 0 });
+    try {
+      const result = await scanReceipt(
+        file,
+        (p) => setScan({ status: "scanning", ...p }),
+        memoryFrom(learning),
+      );
+      showScan(file, result);
+      if (result.rows.length) {
+        setToast(`${result.rows.length} items found. Please check each one before saving.`);
+      }
+    } catch (err) {
+      setScan({
+        status: "error",
+        message: err instanceof Error ? err.message : "Something went wrong reading this photo.",
+      });
+    } finally {
+      input.value = ""; // allow choosing the same photo again
+    }
+  };
+  /** Second opinion from the free cloud reader; the on-device result stays if it can't help. */
+  const askCloudNow = async () => {
+    const last = lastScan.current;
+    if (!last || (scan.status !== "done" && scan.status !== "error")) return;
+    const before = scan;
+    setScan({ status: "scanning", stage: "Asking the cloud reader", percent: 60 });
+    try {
+      const result = await askCloud(last.file, last.result, memoryFrom(learning));
+      if (result === last.result) {
+        setScan({
+          ...before,
+          canAskCloud: false,
+          cloudNote: "The cloud reader didn’t find anything better. Please check the items below.",
+        });
+      } else {
+        showScan(last.file, result);
+        setToast("The cloud reader double-checked this receipt.");
+      }
+    } catch (err) {
+      setScan({
+        ...before,
+        canAskCloud: false,
+        cloudNote: err instanceof Error ? err.message : "The cloud reader isn’t available right now.",
+      });
+    }
+  };
   const confirmCook = () => {
+    if (!cooking) return;
     const deductions = Object.entries(used).filter(
       ([id, q]) => q > 0 && foods.some((f) => f.id === +id && q <= f.qty),
     );
@@ -558,7 +648,8 @@ export default function App() {
     setFoods((fs) =>
       fs.map((f) => ({ ...f, qty: f.qty - (used[f.id] || 0) })).filter((f) => f.qty > 0),
     );
-    log("cooked", recipes[recipe].title, "CONSUME");
+    log("cooked", cooking.title, "CONSUME");
+    updateLearning(learnCooked(learning, cooking.id));
     setSavedTotals((t) => ({
       ...t,
       consumed: t.consumed + deductions.length,
@@ -579,22 +670,45 @@ export default function App() {
       );
       return;
     }
-    const added = rows.map((r, i) => ({
-      id: Date.now() + i,
-      name: r.name.trim(),
-      detail: "Just added · Kitchen",
-      qty: +r.qty,
-      unit: r.unit,
-      price: +r.cost || 0,
-      days: r.unknown
-        ? null
-        : Math.ceil((new Date(r.date).getTime() - new Date().setHours(0, 0, 0, 0)) / 86400000),
-      kind: "stock" as IconName,
-      color: "green",
-    }));
+    const added: Food[] = rows.map((r, i) => {
+      const entry = matchFood(r.name)?.entry;
+      return {
+        id: Date.now() + i,
+        name: r.name.trim(),
+        detail: entry ? `${entry.category} · ${entry.storage}` : "Just added · Kitchen",
+        qty: +r.qty,
+        unit: r.unit,
+        price: +r.cost || 0,
+        // Parse as local midnight: "YYYY-MM-DD" alone is read as UTC, which is
+        // a day off in Malaysia (UTC+8).
+        days: r.unknown
+          ? null
+          : Math.round(
+              (new Date(`${r.date}T00:00:00`).getTime() - new Date().setHours(0, 0, 0, 0)) /
+                86400000,
+            ),
+        kind: entry?.icon ?? "stock",
+        color: entry?.color ?? "green",
+      };
+    });
     setFoods((fs) => [...fs, ...added]);
     added.forEach((f) => log("added", f.name, "ADD"));
-    setRows([{ name: "", qty: "1", unit: "pcs", cost: "", date: "", unknown: true }]);
+    // Remember the user's corrections so the next scan gets them right.
+    updateLearning(
+      learnFromSaved(
+        learning,
+        rows.map((r, i) => ({
+          raw: r.ai?.raw,
+          suggested: r.ai?.suggested,
+          name: r.name,
+          unit: r.unit,
+          days: added[i].days,
+        })),
+      ),
+    );
+    setRows([emptyRow()]);
+    setScan({ status: "idle" });
+    setFileName("");
     setToast(`${added.length} ${added.length === 1 ? "item" : "items"} added to your kitchen`);
     navigate("/inventory");
   };
@@ -955,7 +1069,7 @@ export default function App() {
                       <p>Your roti’s next delicious chapter.</p>
                       <button
                         onClick={() => {
-                          setRecipe(0);
+                          setOpenRecipe("french-toast");
                           navigate("/recipes");
                         }}
                       >
@@ -1137,18 +1251,21 @@ export default function App() {
                 ))}
               </div>
               <div className="recipes-grid">
-                {recipes.map((r, i) =>
-                  time === "15 min or less" && r.minutes > 15 ? null : (
-                    <article className="recipe-card" key={r.title}>
-                      {i === 0 ? (
+                {shownRecipes.map((r) => {
+                  const art = matchFood(r.ingredients[0]?.name ?? "")?.entry;
+                  return (
+                    <article className="recipe-card" key={r.id}>
+                      {r.id === "french-toast" ? (
                         <img
                           className="recipe-photo"
                           src="/images/french-toast.png"
                           alt="French toast with banana and blueberries"
                         />
                       ) : (
-                        <div className={`recipe-illustration ${i === 1 ? "egg" : "bread"}`}>
-                          <Icon name={i === 1 ? "egg" : "carrot"} size={64} />
+                        <div
+                          className={`recipe-illustration ${art?.color === "egg" ? "egg" : "bread"}`}
+                        >
+                          <Icon name={art?.icon ?? "chef"} size={64} />
                           <span>Simple food, made with care</span>
                         </div>
                       )}
@@ -1158,33 +1275,38 @@ export default function App() {
                             <Icon name="clock" size={16} />
                             {r.minutes} min
                           </span>
-                          <span>2 servings</span>
+                          <span>{r.servings} servings</span>
                         </div>
                         <h2>{r.title}</h2>
                         <p>{r.subtitle}</p>
+                        <p className="chef-reason">
+                          <Icon name="leaf" size={15} />
+                          {r.reason}
+                        </p>
                         <h4>FROM YOUR KITCHEN</h4>
                         <ul className="recipe-ingredients">
-                          {r.ingredients.map((item) => {
-                            const f =
-                              foods.find((f) => f.id === item.id) ||
-                              initialFoods.find((f) => f.id === item.id)!;
-                            return (
-                              <li key={item.id}>
-                                <span>{f.name}</span>
-                                <strong>
-                                  {item.qty} {f.unit}
-                                </strong>
-                                {soon.some((s) => s.id === f.id) && (
-                                  <span className="tiny-soon">Use first</span>
-                                )}
-                                {!foods.some((s) => s.id === f.id && s.qty >= item.qty) && (
-                                  <span className="missing-label">Need more</span>
-                                )}
-                              </li>
-                            );
-                          })}
+                          {r.ingredients.map((item) => (
+                            <li key={`${item.foodId ?? "missing"}-${item.name}`}>
+                              <span>
+                                {item.name}
+                                {item.optional && <small> (optional)</small>}
+                              </span>
+                              <strong>
+                                {item.qty} {item.unit}
+                              </strong>
+                              {item.soon && <span className="tiny-soon">Use first</span>}
+                              {item.foodId === null ? (
+                                <span className="missing-label">Not in kitchen</span>
+                              ) : (
+                                !item.enough && <span className="missing-label">Need more</span>
+                              )}
+                            </li>
+                          ))}
                         </ul>
-                        <details open={i === recipe}>
+                        {r.staples.length > 0 && (
+                          <p className="chef-staples">Also uses: {r.staples.join(", ")}</p>
+                        )}
+                        <details open={r.id === openRecipe}>
                           <summary>
                             Let’s make it <Icon name="chevron" size={16} />
                           </summary>
@@ -1194,14 +1316,25 @@ export default function App() {
                             ))}
                           </ol>
                         </details>
-                        <Button variant="terracotta" onClick={() => startCook(i)}>
+                        <Button variant="terracotta" onClick={() => startCook(r)}>
                           <Icon name="check" size={18} />I cooked this
                         </Button>
                       </div>
                     </article>
-                  ),
-                )}
+                  );
+                })}
               </div>
+              {!shownRecipes.length && (
+                <div className="empty-state">
+                  <Icon name="chef" size={35} />
+                  <h3>Nothing to cook just yet</h3>
+                  <p>
+                    {recipes.length
+                      ? "Try a longer cooking time."
+                      : "Add a few groceries and your AI Chef will suggest something."}
+                  </p>
+                </div>
+              )}
               <p className="small-note">
                 Recipe ideas are illustrative. Check ingredients for allergies and always follow
                 food safety guidance.
@@ -1241,25 +1374,73 @@ export default function App() {
                       <Icon name="camera" size={32} />
                     </span>
                     <h2>A receipt is all you need</h2>
-                    <p>Upload a clear photo, then review your groceries below.</p>
+                    <p>Snap a clear, flat photo. We’ll read it and list your groceries below.</p>
                     <input
                       ref={uploadRef}
                       type="file"
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp"
                       hidden
-                      onChange={(e) => {
-                        setFileName(e.target.files?.[0]?.name || "");
-                        setToast(
-                          "Receipt attached. This UI demo supports manual review; automatic extraction is not connected.",
-                        );
-                      }}
+                      onChange={handleReceipt}
                     />
-                    <Button variant="outline" onClick={() => uploadRef.current?.click()}>
-                      <Icon name="upload" size={18} />
-                      {fileName ? "Choose another photo" : "Upload receipt"}
-                    </Button>
-                    {fileName && <p className="file-name">{fileName} · Ready for manual review</p>}
-                    <span className="small-note">JPG, PNG or HEIC · AI extraction preview</span>
+                    {scan.status === "scanning" ? (
+                      <div className="scan-progress" role="status" aria-live="polite">
+                        <div className="scan-bar">
+                          <span style={{ width: `${scan.percent}%` }} />
+                        </div>
+                        <span>
+                          {scan.stage}… {scan.percent}%
+                        </span>
+                      </div>
+                    ) : (
+                      <Button variant="outline" onClick={() => uploadRef.current?.click()}>
+                        <Icon name="upload" size={18} />
+                        {fileName ? "Scan another receipt" : "Scan receipt"}
+                      </Button>
+                    )}
+                    {fileName && <p className="file-name">{fileName}</p>}
+                    {scan.status === "done" && (
+                      <div className={`scan-summary ${scan.quality.level}`} role="status">
+                        <p>
+                          {scan.source === "cloud" && "Read by the cloud reader. "}
+                          Found <strong>{scan.found}</strong> items · recognised{" "}
+                          <strong>{scan.matched}</strong>.
+                          {scan.total !== null &&
+                            ` Prices add up to the receipt total (RM ${scan.total.toFixed(2)}).`}
+                        </p>
+                        {scan.quality.reasons.length > 0 && (
+                          <ul>
+                            {scan.quality.reasons.map((r) => (
+                              <li key={r}>{r}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                    {scan.status === "error" && (
+                      <p className="scan-error" role="alert">
+                        {scan.message}
+                      </p>
+                    )}
+                    {(scan.status === "done" || scan.status === "error") && (
+                      <>
+                        {scan.cloudNote && <p className="scan-note">{scan.cloudNote}</p>}
+                        {scan.canAskCloud && (
+                          <div className="cloud-offer">
+                            <Button variant="outline" onClick={askCloudNow}>
+                              <Icon name="search" size={17} />
+                              Ask cloud AI to double-check
+                            </Button>
+                            <span className="small-note">
+                              Sends this photo to Google Gemini to read. ExpiryMY doesn’t keep it.
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    )}
+                    <span className="small-note">
+                      JPG or PNG · Read on your device. The photo is only sent to the cloud if you
+                      ask.
+                    </span>
                   </div>
                 )}
                 <section className="review-section">
@@ -1270,7 +1451,19 @@ export default function App() {
                   {rows.map((row, i) => (
                     <div className="entry-card" key={i}>
                       <div className="entry-heading">
-                        <strong>Item {i + 1}</strong>
+                        <strong>
+                          Item {i + 1}
+                          {row.ai &&
+                            (row.ai.learned ? (
+                              <span className="ai-badge">Learned from you</span>
+                            ) : row.unknown ? (
+                              <span className="ai-badge check">Please check</span>
+                            ) : (
+                              <span className="ai-badge">
+                                AI · {Math.round(row.ai.confidence * 100)}% match
+                              </span>
+                            ))}
+                        </strong>
                         {rows.length > 1 && (
                           <button
                             className="text-button danger-text"
@@ -1348,19 +1541,17 @@ export default function App() {
                         />
                         Review later (unknown date)
                       </label>
+                      {row.ai && <p className="receipt-raw">From receipt: “{row.ai.raw}”</p>}
                       <p className="small-note">
-                        Not sure? That’s okay. We never guess an expiry date.
+                        {row.ai?.shelfDays && !row.unknown
+                          ? `Estimated date: ${row.ai.storage} items like this usually last about ${row.ai.shelfDays} days. Please check the date on the pack.`
+                          : "Not sure? That’s okay. Tick “Review later” and set it when you can."}
                       </p>
                     </div>
                   ))}
                   <Button
                     variant="outline"
-                    onClick={() =>
-                      setRows((rs) => [
-                        ...rs,
-                        { name: "", qty: "1", unit: "pcs", cost: "", date: "", unknown: true },
-                      ])
-                    }
+                    onClick={() => setRows((rs) => [...rs, emptyRow()])}
                   >
                     <Icon name="plus" size={18} />
                     Add another item
@@ -1543,6 +1734,38 @@ export default function App() {
                     </div>
                   ))}
                 </section>
+                <section className="settings-card">
+                  {sectionHead(
+                    "What your AI Chef has learned",
+                    "From your corrections, kept only on this device.",
+                  )}
+                  {(() => {
+                    const s = learningSummary(learning);
+                    return (
+                      <ul className="learning-list">
+                        <li>
+                          <strong>{s.names}</strong> receipt names you corrected
+                        </li>
+                        <li>
+                          <strong>{s.foods}</strong> foods with your own shelf life
+                        </li>
+                        <li>
+                          <strong>{s.meals}</strong> meals cooked, to suggest favourites
+                        </li>
+                      </ul>
+                    );
+                  })()}
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      setLearning(clearLearning());
+                      setToast("Your AI Chef has forgotten what it learned on this device.");
+                    }}
+                  >
+                    <Icon name="trash" size={16} />
+                    Forget what it learned
+                  </Button>
+                </section>
               </div>
               <p className="small-note">
                 Interactive UI demo · Kitchen and inventory changes last for this session only.
@@ -1647,10 +1870,10 @@ export default function App() {
               </Button>
             </form>
           )}
-          {modal === "cook" && (
+          {modal === "cook" && cooking && (
             <>
               <p className="modal-description">
-                You made {recipes[recipe].title.toLowerCase()}. Check how much you actually used,
+                You made {cooking.title.toLowerCase()}. Check how much you actually used,
                 and we’ll update your kitchen.
               </p>
               <form
@@ -1666,8 +1889,8 @@ export default function App() {
                     <span>Used</span>
                     <span>After</span>
                   </div>
-                  {recipes[recipe].ingredients.map((item) => {
-                    const f = foods.find((f) => f.id === item.id);
+                  {cooking.ingredients.map((item) => {
+                    const f = foods.find((f) => f.id === item.foodId);
                     if (!f) return null;
                     return (
                       <div className="cook-table-row" key={f.id}>
