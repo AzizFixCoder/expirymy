@@ -45,3 +45,6 @@ next-env.d.ts
 
 # build output
 /dist
+
+# real receipt photos for accuracy testing: private, never committed
+/tests/ai/receipts/

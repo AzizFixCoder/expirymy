@@ -14,6 +14,7 @@ import {
 } from "./ai/learning";
 import type { ReceiptRow } from "./ai/receiptParser";
 import { scanReceipt } from "./ai/receiptScanner";
+import type { ScanQuality } from "./ai/scanQuality";
 
 const emptyRow = (): ReceiptRow => ({
   name: "",
@@ -27,7 +28,7 @@ const emptyRow = (): ReceiptRow => ({
 type ScanState =
   | { status: "idle" }
   | { status: "scanning"; stage: string; percent: number }
-  | { status: "done"; found: number; matched: number; skipped: string[] }
+  | { status: "done"; found: number; matched: number; quality: ScanQuality; total: number | null }
   | { status: "error"; message: string };
 
 type IconName =
@@ -559,7 +560,13 @@ export default function App() {
       // Keep items the user already typed; replace the blank starter row.
       setRows((rs) => [...rs.filter((r) => r.name.trim()), ...result.rows]);
       const matched = result.rows.filter((r) => !r.unknown).length;
-      setScan({ status: "done", found: result.rows.length, matched, skipped: result.skipped });
+      setScan({
+        status: "done",
+        found: result.rows.length,
+        matched,
+        quality: result.quality,
+        total: result.total.matches ? result.total.receipt : null,
+      });
       setToast(`${result.rows.length} items found. Please check each one before saving.`);
     } catch (err) {
       setScan({
@@ -1339,13 +1346,21 @@ export default function App() {
                     )}
                     {fileName && <p className="file-name">{fileName}</p>}
                     {scan.status === "done" && (
-                      <p className="scan-summary">
-                        Found <strong>{scan.found}</strong> items · recognised{" "}
-                        <strong>{scan.matched}</strong>.
-                        {scan.found > scan.matched && " Please check the ones marked below."}
-                        {scan.skipped.length > 0 &&
-                          ` ${scan.skipped.length} line(s) couldn’t be read; add them by hand if needed.`}
-                      </p>
+                      <div className={`scan-summary ${scan.quality.level}`} role="status">
+                        <p>
+                          Found <strong>{scan.found}</strong> items · recognised{" "}
+                          <strong>{scan.matched}</strong>.
+                          {scan.total !== null &&
+                            ` Prices add up to the receipt total (RM ${scan.total.toFixed(2)}).`}
+                        </p>
+                        {scan.quality.reasons.length > 0 && (
+                          <ul>
+                            {scan.quality.reasons.map((r) => (
+                              <li key={r}>{r}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
                     )}
                     {scan.status === "error" && (
                       <p className="scan-error" role="alert">

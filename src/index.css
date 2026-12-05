@@ -2500,3 +2500,20 @@ main {
   font-size: 16px;
   margin-right: 4px;
 }
+.scan-summary p {
+  margin: 0;
+}
+.scan-summary ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  text-align: left;
+}
+.scan-summary.good p {
+  color: #1f6e43;
+}
+.scan-summary.check ul {
+  color: #9a5b00;
+}
+.scan-summary.poor ul {
+  color: #a62626;
+}

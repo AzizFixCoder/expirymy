@@ -54,6 +54,16 @@ const SKIP_WORDS = [
   "saving", "jimat", "you saved", "anda jimat", "net", "bersih",
 ];
 
+// Total lines: their amount is used to double-check the items we read.
+const TOTAL_NORMALIZED = ["total", "subtotal", "jumlah", "amaun", "amount due"].map((w) => ` ${w} `);
+// ...but not these "totals", which are counts, savings, or adjustments.
+const NOT_A_TOTAL_NORMALIZED = [
+  "item", "items", "qty", "kuantiti", "barang", "saving", "savings", "jimat", "disc", "diskaun",
+  "discount", "rounding", "pembundaran", "tax", "sst", "gst", "cukai", "mata", "points", "change", "baki",
+].map((w) => ` ${w} `);
+/** Rounding to 5 sen can move the total by up to 4 sen. */
+const TOTAL_TOLERANCE = 0.05;
+
 const DISCOUNT_NORMALIZED = ["diskaun", "discount", "disc", "promo", "less", "potongan", "rebat", "rebate"].map(
   (w) => ` ${w} `,
 );
@@ -134,10 +144,20 @@ export function addDays(from: Date, days: number): string {
   return `${d.getFullYear()}-${mm}-${dd}`;
 }
 
+export type TotalCheck = {
+  /** Sum of the item rows we read. */
+  items: number;
+  /** The receipt's own total closest to that sum, or null if none was found. */
+  receipt: number | null;
+  /** true: the items add up to the receipt; false: something was missed or misread. */
+  matches: boolean | null;
+};
+
 export type ParseResult = {
   rows: ReceiptRow[];
   /** Lines that looked like items but could not be read reliably. */
   skipped: string[];
+  total: TotalCheck;
 };
 
 export function parseReceipt(
@@ -152,9 +172,18 @@ export function parseReceipt(
 
   const rows: ReceiptRow[] = [];
   const skipped: string[] = [];
+  const totals: number[] = [];
   let pendingName: string | null = null; // product name whose price is on the next line
 
   for (const line of lines) {
+    // Total lines are kept for checking, never read as products.
+    if (hasWord(line, TOTAL_NORMALIZED)) {
+      const p = line.match(PRICE_AT_END);
+      if (p && !hasWord(line, NOT_A_TOTAL_NORMALIZED)) totals.push(Math.abs(toNumber(p[1])));
+      pendingName = null;
+      continue;
+    }
+
     // Discount lines reduce the previous item's cost.
     if (hasWord(line, DISCOUNT_NORMALIZED)) {
       const p = line.match(PRICE_AT_END);
@@ -214,7 +243,15 @@ export function parseReceipt(
     rows.push(makeRow(name, value, today, memory));
   }
 
-  return { rows: mergeDuplicates(rows), skipped };
+  const merged = mergeDuplicates(rows);
+  return { rows: merged, skipped, total: checkTotal(merged, totals) };
+}
+
+function checkTotal(rows: ReceiptRow[], totals: number[]): TotalCheck {
+  const items = +money(rows.reduce((sum, r) => sum + (+r.cost || 0), 0));
+  if (!totals.length) return { items, receipt: null, matches: null };
+  const receipt = totals.reduce((best, t) => (Math.abs(t - items) < Math.abs(best - items) ? t : best));
+  return { items, receipt, matches: Math.abs(receipt - items) <= TOTAL_TOLERANCE };
 }
 
 function makeRow(

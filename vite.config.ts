@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import fs from 'node:fs'
 import path from 'node:path'
+import { createRequire } from 'node:module'
 
 // .figma/make/site.json only exists inside Figma Make; fall back to defaults elsewhere (e.g. Vercel).
 const siteConfigPath = path.resolve(__dirname, '.figma/make/site.json')
@@ -30,6 +31,7 @@ react(),
       figmaReactRefreshBoundaryFallback(),
       figmaMakeKitPlugin({ storiesGlob: '/src/**/*.stories.{ts,tsx,js,jsx}' }),
       figmaLinkedPackageSourcemaps(),
+      tesseractAssets(),
     ],
     resolve: {
       alias: {
@@ -450,6 +452,54 @@ function figmaLinkedPackageSourcemaps(): Plugin {
       })
       delete map.sourceRoot
       return { code: code.replace(sourceMappingUrl, ''), map }
+    },
+  }
+}
+
+/**
+ * Serves the receipt reader's OCR engine and English + Malay language data
+ * from this site at /tesseract/, so scanning doesn't depend on a third-party
+ * CDN. The app falls back to the CDN if these files are missing.
+ * Only the LSTM engine builds are shipped (the app uses OEM.LSTM_ONLY).
+ */
+function tesseractAssets(): Plugin {
+  const files: Record<string, string> = {}
+  try {
+    const req = createRequire(path.resolve(__dirname, 'package.json'))
+    const pkg = (name: string, from = req) => path.dirname(from.resolve(`${name}/package.json`))
+    const tesseract = pkg('tesseract.js')
+    const core = pkg('tesseract.js-core', createRequire(path.join(tesseract, 'package.json')))
+    files['tesseract/worker.min.js'] = path.join(tesseract, 'dist/worker.min.js')
+    for (const v of ['lstm', 'simd-lstm', 'relaxedsimd-lstm']) {
+      files[`tesseract/core/tesseract-core-${v}.wasm.js`] = path.join(core, `tesseract-core-${v}.wasm.js`)
+    }
+    for (const lang of ['eng', 'msa']) {
+      files[`tesseract/lang/${lang}.traineddata.gz`] = path.join(
+        pkg(`@tesseract.js-data/${lang}`),
+        `4.0.0_best_int/${lang}.traineddata.gz`,
+      )
+    }
+  } catch (err) {
+    console.warn('[tesseract-assets] OCR files not found; scanning will use the CDN.', err)
+  }
+
+  return {
+    name: 'expirymy-tesseract-assets',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const base = server.config.base
+        const url = req.url?.split('?')[0] ?? ''
+        const file = url.startsWith(base) ? files[url.slice(base.length)] : undefined
+        if (!file || !fs.existsSync(file)) return next()
+        res.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : 'application/octet-stream')
+        fs.createReadStream(file).pipe(res)
+      })
+    },
+    generateBundle() {
+      for (const [fileName, file] of Object.entries(files)) {
+        if (fs.existsSync(file)) this.emitFile({ type: 'asset', fileName, source: fs.readFileSync(file) })
+        else this.warn(`OCR file missing: ${file}`)
+      }
     },
   }
 }

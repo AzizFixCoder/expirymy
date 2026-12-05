@@ -17,11 +17,15 @@ TELUR AYAM GRED A 10S            6.50
 9556001234567 SUSU DL 1L         7.90
 AYAM SEGAR 0.856KG @ 10.90/KG    9.33
 DISKAUN                         -1.00
-TOTAL                           33.43
+TOTAL                           32.43
 TUNAI                           50.00
 `;
   const { rows } = parseReceipt(receipt, TODAY);
   const find = (prefix: string) => rows.find((r) => r.name.startsWith(prefix));
+
+  it("adds up to the receipt total", () => {
+    expect(parseReceipt(receipt, TODAY).total).toMatchObject({ receipt: 32.43, matches: true });
+  });
 
   it("finds the four products and ignores header and payment lines", () => {
     expect(rows).toHaveLength(4);
@@ -79,5 +83,37 @@ describe("parseReceipt: duplicates", () => {
     const { rows } = parseReceipt("TOMATO 2.50\nTOMATO 2.50", TODAY);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ name: "Tomato", qty: "2", cost: "5.00" });
+  });
+});
+
+describe("parseReceipt: total check", () => {
+  const items = "ROTI 3.20\nTELUR 10S 6.50\n";
+
+  it("confirms when the items add up to the receipt total", () => {
+    const { total } = parseReceipt(`${items}SUB TOTAL 9.70\nROUNDING 0.00\nTOTAL 9.70`, TODAY);
+    expect(total).toEqual({ items: 9.7, receipt: 9.7, matches: true });
+  });
+
+  it("allows for rounding to 5 sen", () => {
+    const { total } = parseReceipt(`${items}TOTAL 9.71\nJUMLAH 9.70`, TODAY);
+    expect(total.matches).toBe(true);
+  });
+
+  it("flags a missed item", () => {
+    const { total } = parseReceipt(`${items}JUMLAH 15.10`, TODAY);
+    expect(total).toEqual({ items: 9.7, receipt: 15.1, matches: false });
+  });
+
+  it("says so when there is no total", () => {
+    expect(parseReceipt(items, TODAY).total.matches).toBeNull();
+  });
+
+  it("ignores item counts and savings, and never subtracts a total discount from an item", () => {
+    const { rows, total } = parseReceipt(
+      `${items}TOTAL ITEMS 2.00\nTOTAL DISKAUN -2.00\nTOTAL 9.70`,
+      TODAY,
+    );
+    expect(rows.find((r) => r.name.startsWith("Telur"))?.cost).toBe("6.50");
+    expect(total).toMatchObject({ receipt: 9.7, matches: true });
   });
 });
