@@ -33,7 +33,6 @@ export function DashboardPage({
           <h1>
             A happy kitchen starts here<span className="heading-dot">.</span>
           </h1>
-          <p>A little care for your food. A lot of good for your home.</p>
         </div>
         <span className="date-label">
           Monday, 12 May <span>Made for your everyday</span>
@@ -109,7 +108,7 @@ export function DashboardPage({
           <section>
             <SectionHead
               title="Use these first"
-              subtitle="Small saves, starting with what’s closest."
+
               action={
                 <button
                   className="text-button"
@@ -178,7 +177,7 @@ export function DashboardPage({
         </div>
         <div className="dashboard-right">
           <section className="quick-actions">
-            <SectionHead title="What’s cooking today?" subtitle="Less planning. More enjoying." />
+            <SectionHead title="What’s cooking today?" />
             <Button className="large-action" onClick={() => navigate("/add")}>
               <span className="action-icon">
                 <Icon name="plus" size={24} />

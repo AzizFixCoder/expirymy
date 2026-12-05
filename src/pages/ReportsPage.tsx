@@ -12,7 +12,6 @@ export function ReportsPage({ activity }: { activity: Activity[] }) {
           <h1>
             A little less waste, together<span className="heading-dot">.</span>
           </h1>
-          <p>A look at the good your kitchen is doing.</p>
         </div>
         <span className="period-label">
           <Icon name="clock" size={17} />
@@ -57,7 +56,7 @@ export function ReportsPage({ activity }: { activity: Activity[] }) {
       <section className="activity-panel">
         <SectionHead
           title="Your household, in action"
-          subtitle="A shared story of what comes in and what gets enjoyed."
+         
         />
         <ActivityList activity={activity} full />
       </section>

@@ -29,12 +29,11 @@ export function SettingsPage({
           <h1>
             A kitchen for everyone<span className="heading-dot">.</span>
           </h1>
-          <p>Your people. Your groceries. All in one place.</p>
         </div>
       </div>
       <div className="settings-grid">
         <section className="settings-card">
-          <SectionHead title="Your kitchens" subtitle="A place for every part of your life." />
+          <SectionHead title="Your kitchens" />
           <div className="kitchen-list">
             {kitchens.map((k) => (
               <button
@@ -106,7 +105,7 @@ export function SettingsPage({
           </Button>
         </section>
         <section className="settings-card members-card">
-          <SectionHead title="Around your kitchen table" subtitle="Everyone has a part to play." />
+          <SectionHead title="Around your kitchen table" />
           {[
             { name: "Nadia Ahmad (You)", role: "Owner", letter: "N" },
             { name: "Aina Ahmad", role: "Member", letter: "A" },
@@ -122,7 +121,7 @@ export function SettingsPage({
         <section className="settings-card">
           <SectionHead
             title="What your AI Chef has learned"
-            subtitle="From your corrections, kept only on this device."
+           
           />
           <ul className="learning-list">
             <li>

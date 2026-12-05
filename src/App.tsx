@@ -12,6 +12,7 @@ import {
   type LearningData,
 } from "./ai/learning";
 import { askCloud, scanReceipt, type ScanResult } from "./ai/receiptScanner";
+import { selectAllOnFocus } from "./components/inputBehaviors";
 import {
   Icon,
   Button,
@@ -591,7 +592,7 @@ export default function App() {
               {modal === "edit" && (
                 <label className="form-label">
                   Item name
-                  <input value={editName} onChange={(e) => setEditName(e.target.value)} required />
+                  <input value={editName} onChange={(e) => setEditName(e.target.value)} onFocus={selectAllOnFocus} autoCapitalize="off" autoCorrect="off" spellCheck={false} required />
                 </label>
               )}
               <label className="form-label">
@@ -599,6 +600,7 @@ export default function App() {
                 <input
                   type="text"
                   inputMode="decimal"
+                  onFocus={selectAllOnFocus}
                   min="0.01"
                   step="any"
                   max={modal === "edit" ? undefined : selected.qty}
@@ -666,6 +668,7 @@ export default function App() {
                           aria-label={`${f.name} quantity used`}
                           type="text"
                           inputMode="decimal"
+                          onFocus={selectAllOnFocus}
                           min="0"
                           max={f.qty}
                           step="any"
@@ -725,6 +728,10 @@ export default function App() {
                 {modal === "create" ? "Kitchen name" : "Invite code"}
                 <input
                   value={newKitchen}
+                    onFocus={selectAllOnFocus}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
                   onChange={(e) => setNewKitchen(e.target.value)}
                   placeholder={modal === "create" ? "e.g. Our happy kitchen" : "Enter invite code"}
                   required

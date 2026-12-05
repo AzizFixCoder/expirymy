@@ -1,4 +1,5 @@
 import { Icon, Button } from "../components/ui";
+import { selectAllOnFocus } from "../components/inputBehaviors";
 import { FoodArt, Status, type Food } from "../lib/foods";
 
 export function InventoryPage({
@@ -33,7 +34,6 @@ export function InventoryPage({
           <h1>
             Your kitchen stock<span className="heading-dot">.</span>
           </h1>
-          <p>Everything in its place. Nothing forgotten.</p>
         </div>
         <Button onClick={() => navigate("/add")}>
           <Icon name="plus" size={20} />
@@ -47,6 +47,10 @@ export function InventoryPage({
           placeholder="Search food..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
+          onFocus={selectAllOnFocus}
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
         />
         <span>{foods.length} items in your kitchen</span>
       </div>

@@ -30,7 +30,6 @@ export function RecipesPage({
           <h1>
             Good food, already in your kitchen<span className="heading-dot">.</span>
           </h1>
-          <p>Simple recipes. Familiar ingredients. Less food waste.</p>
         </div>
         <span className="powered-label">Your AI Chef</span>
       </div>

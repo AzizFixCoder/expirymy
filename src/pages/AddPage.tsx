@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import type { ChangeEvent } from "react";
 import { Icon, Button, SectionHead } from "../components/ui";
+import { selectAllOnFocus } from "../components/inputBehaviors";
 import { emptyRow, type Row, type ScanState } from "../lib/rows";
 
 export function AddPage({
@@ -37,7 +38,7 @@ export function AddPage({
           <h1>
             A little more goodness<span className="heading-dot">.</span>
           </h1>
-          <p>Add your groceries. We’ll help you keep track.</p>
+
         </div>
         <button className="text-button" onClick={() => navigate("/inventory")}>
           Back to stock <Icon name="arrow" size={18} />
@@ -133,7 +134,6 @@ export function AddPage({
         <section className="review-section">
           <SectionHead
             title={importMode === "Manual entry" ? "Add your items" : "Review your items"}
-            subtitle="You know your groceries best. Check each detail before saving."
           />
           {rows.map((row, i) => (
             <div className="entry-card" key={i}>
@@ -185,6 +185,10 @@ export function AddPage({
                     <input
                       type={field.type}
                       inputMode={field.key === "name" || field.key === "unit" ? "text" : "decimal"}
+                      onFocus={selectAllOnFocus}
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      spellCheck={false}
                       placeholder={field.placeholder}
                       min={field.key === "qty" ? "0.01" : "0"}
                       step="any"
