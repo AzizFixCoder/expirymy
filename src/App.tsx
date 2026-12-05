@@ -13,6 +13,7 @@ import {
   type LearningData,
 } from "./ai/learning";
 import { askCloud, scanReceipt, type ScanResult } from "./ai/receiptScanner";
+import { FoodArt } from "./components/FoodCard";
 import { selectAllOnFocus } from "./components/inputBehaviors";
 import { Button, Icon, Modal, type IconName } from "./components/ui";
 import { makeActivity, normalizeActivity, reportTotals, type Activity } from "./lib/activity";
@@ -820,9 +821,12 @@ export default function App() {
           {modal === "item" && selected && selectedExpiry && (
             <>
               <div className="item-head">
-                <span className={`art ${selected.color}`}>
-                  <Icon name={selected.kind} size={40} />
-                </span>
+                <FoodArt
+                  name={selected.name}
+                  kind={selected.kind}
+                  color={selected.color}
+                  size={40}
+                />
                 <div>
                   <span className={`pill ${selectedExpiry.tone}`}>{selectedExpiry.text}</span>
                   <p className="muted">

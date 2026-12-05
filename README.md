@@ -49,3 +49,7 @@ src/pages/       Home, Stock, AI Chef, Add, Profile
 supabase/        Database schema
 tests/           Unit tests and the receipt accuracy report
 ```
+
+## Image credits
+
+Food and dish photos come from [TheMealDB](https://www.themealdb.com) and Wikimedia Commons. Authors and licences are listed in [`public/images/CREDITS.md`](public/images/CREDITS.md).

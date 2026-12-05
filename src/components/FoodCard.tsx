@@ -1,7 +1,32 @@
 import type { ChefRecipe } from "../ai/chef";
 import { matchFood } from "../ai/foodDictionary";
 import { expiry, rm, type Food } from "../lib/foods";
-import { Icon } from "./ui";
+import { dishPhoto, foodPhoto } from "../lib/foodPhotos";
+import { Icon, type IconName } from "./ui";
+
+/** A real photo of the food on its tinted tile, or its icon when there is no photo. */
+export function FoodArt({
+  name,
+  kind,
+  color,
+  size = 44,
+  className = "",
+}: {
+  name: string;
+  kind: IconName;
+  color: string;
+  size?: number;
+  className?: string;
+}) {
+  const photo = foodPhoto(name);
+  return (
+    <span
+      className={`art ${color} ${photo ? "has-photo" : ""} ${photo?.fill ? "fill" : ""} ${className}`}
+    >
+      {photo ? <img src={photo.src} alt="" loading="lazy" /> : <Icon name={kind} size={size} />}
+    </span>
+  );
+}
 
 export function FoodCard({
   food,
@@ -20,9 +45,7 @@ export function FoodCard({
       <button className="quick" onClick={onUse} aria-label={`Use 1 ${food.unit} of ${food.name}`}>
         <Icon name="check" size={17} />
       </button>
-      <span className={`art ${food.color}`}>
-        <Icon name={food.kind} size={44} />
-      </span>
+      <FoodArt name={food.name} kind={food.kind} color={food.color} />
       <span className="card-name">{food.name}</span>
       <span className="card-foot">
         <strong>{rm(food.price)}</strong>
@@ -33,14 +56,19 @@ export function FoodCard({
     </div>
   );
 }
+
 export function RecipeArt({ recipe, size = 56 }: { recipe: ChefRecipe; size?: number }) {
-  if (recipe.id === "french-toast") {
-    return <img className="recipe-art" src="/images/french-toast.png" alt="" />;
-  }
-  const entry = matchFood(recipe.ingredients[0]?.name ?? "")?.entry;
+  const dish = dishPhoto(recipe.id);
+  if (dish) return <img className="recipe-art" src={dish} alt="" loading="lazy" />;
+  const main = recipe.ingredients[0]?.name ?? "";
+  const entry = matchFood(main)?.entry;
   return (
-    <span className={`recipe-art art ${entry?.color ?? "green"}`}>
-      <Icon name={entry?.icon ?? "chef"} size={size} />
-    </span>
+    <FoodArt
+      name={main}
+      kind={entry?.icon ?? "chef"}
+      color={entry?.color ?? "green"}
+      size={size}
+      className="recipe-art"
+    />
   );
 }
