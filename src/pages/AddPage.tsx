@@ -170,12 +170,12 @@ export function AddPage({
                       type: "text",
                       placeholder: "e.g. Susu segar",
                     },
-                    { key: "qty", label: "Quantity", type: "number", placeholder: "1" },
+                    { key: "qty", label: "Quantity", type: "text", placeholder: "1" },
                     { key: "unit", label: "Unit", type: "text", placeholder: "pcs, ml, g" },
                     {
                       key: "cost",
                       label: "Cost (RM)",
-                      type: "number",
+                      type: "text",
                       placeholder: "0.00",
                     },
                   ] as const
@@ -184,6 +184,7 @@ export function AddPage({
                     {field.label}
                     <input
                       type={field.type}
+                      inputMode={field.key === "name" || field.key === "unit" ? "text" : "decimal"}
                       placeholder={field.placeholder}
                       min={field.key === "qty" ? "0.01" : "0"}
                       step="any"

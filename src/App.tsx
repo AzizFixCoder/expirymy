@@ -52,6 +52,9 @@ export default function App() {
   >(null);
   const [selected, setSelected] = useState<Food | null>(null);
   const [quantity, setQuantity] = useState(1);
+  // Raw text of the quantity field while typing, so intermediate input like
+  // "0." or "" isn't coerced to NaN/0 between keystrokes.
+  const [quantityText, setQuantityText] = useState("1");
   const [editName, setEditName] = useState("");
   const [newKitchen, setNewKitchen] = useState("");
   const [openRecipe, setOpenRecipe] = useState("");
@@ -68,6 +71,8 @@ export default function App() {
     setLearning(next);
   };
   const [used, setUsed] = useState<Record<number, number>>({});
+  // Raw text of each "used" field while typing; avoids "0." being coerced to 0 mid-typing.
+  const [usedText, setUsedText] = useState<Record<number, string>>({});
   useEffect(() => {
     const fn = () => setPage(window.location.pathname);
     window.addEventListener("popstate", fn);
@@ -129,7 +134,9 @@ export default function App() {
   }, [activity]);
   const openAction = (food: Food, action: "use" | "discard" | "edit") => {
     setSelected(food);
-    setQuantity(action === "use" ? Math.min(1, food.qty) : food.qty);
+    const initial = action === "use" ? Math.min(1, food.qty) : food.qty;
+    setQuantity(initial);
+    setQuantityText(String(initial));
     setEditName(food.name);
     setModal(action);
   };
@@ -168,13 +175,13 @@ export default function App() {
   const shownRecipes = recipes.filter((r) => r.minutes <= maxMinutes);
   const startCook = (r: ChefRecipe) => {
     setCooking(r);
-    setUsed(
-      Object.fromEntries(
-        r.ingredients
-          .filter((i) => i.foodId !== null)
-          .map((i) => [i.foodId!, Math.min(i.qty, foods.find((f) => f.id === i.foodId)?.qty ?? 0)]),
-      ),
+    const initial = Object.fromEntries(
+      r.ingredients
+        .filter((i) => i.foodId !== null)
+        .map((i) => [i.foodId!, Math.min(i.qty, foods.find((f) => f.id === i.foodId)?.qty ?? 0)]),
     );
+    setUsed(initial);
+    setUsedText(Object.fromEntries(Object.entries(initial).map(([k, v]) => [k, String(v)])));
     setModal("cook");
   };
   /** Show a scan's rows for review, replacing rows from an earlier reading of the same photo. */
@@ -590,12 +597,17 @@ export default function App() {
               <label className="form-label">
                 {modal === "edit" ? "Quantity in stock" : "Quantity"} ({selected.unit})
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="decimal"
                   min="0.01"
                   step="any"
                   max={modal === "edit" ? undefined : selected.qty}
-                  value={quantity}
-                  onChange={(e) => setQuantity(+e.target.value)}
+                  value={quantityText}
+                  onChange={(e) => {
+                    setQuantityText(e.target.value);
+                    const parsed = Number.parseFloat(e.target.value);
+                    setQuantity(Number.isFinite(parsed) ? parsed : 0);
+                  }}
                   required
                 />
               </label>
@@ -652,12 +664,20 @@ export default function App() {
                         <span>{f.qty}</span>
                         <input
                           aria-label={`${f.name} quantity used`}
-                          type="number"
+                          type="text"
+                          inputMode="decimal"
                           min="0"
                           max={f.qty}
                           step="any"
-                          value={used[f.id] ?? 0}
-                          onChange={(e) => setUsed((u) => ({ ...u, [f.id]: +e.target.value }))}
+                          value={usedText[f.id] ?? String(used[f.id] ?? 0)}
+                          onChange={(e) => {
+                            setUsedText((u) => ({ ...u, [f.id]: e.target.value }));
+                            const parsed = Number.parseFloat(e.target.value);
+                            setUsed((u) => ({
+                              ...u,
+                              [f.id]: Number.isFinite(parsed) ? parsed : 0,
+                            }));
+                          }}
                         />
                         <strong>{Math.max(0, f.qty - (used[f.id] || 0))}</strong>
                       </div>
