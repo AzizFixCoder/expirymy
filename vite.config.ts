@@ -1,4 +1,4 @@
-import { defineConfig, type HtmlTagDescriptor, type Plugin } from 'vite'
+import { defineConfig, loadEnv, type HtmlTagDescriptor, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import fs from 'node:fs'
@@ -13,7 +13,14 @@ const siteConfiguration: FigmaSiteConfiguration = fs.existsSync(siteConfigPath)
 
 
 // Vite config — https://vitejs.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
+  // Let api/ handlers read server-only secrets (e.g. GEMINI_API_KEY) from .env.local in dev.
+  // Vercel provides them as real environment variables in production.
+  if (command === 'serve') {
+    for (const [key, value] of Object.entries(loadEnv(mode, process.cwd(), ''))) {
+      process.env[key] ??= value
+    }
+  }
   // .figma/make/deploy-preview passes `--mode development` for cached-preview builds.
   const emitSourcemaps = mode === 'development'
 
@@ -32,6 +39,7 @@ react(),
       figmaMakeKitPlugin({ storiesGlob: '/src/**/*.stories.{ts,tsx,js,jsx}' }),
       figmaLinkedPackageSourcemaps(),
       tesseractAssets(),
+      apiRoutes(),
     ],
     resolve: {
       alias: {
@@ -500,6 +508,51 @@ function tesseractAssets(): Plugin {
         if (fs.existsSync(file)) this.emitFile({ type: 'asset', fileName, source: fs.readFileSync(file) })
         else this.warn(`OCR file missing: ${file}`)
       }
+    },
+  }
+}
+
+/**
+ * Runs the Vercel functions in api/*.ts under `vite dev`, so the app behaves
+ * the same locally. Each file exports Web-standard handlers named after the
+ * HTTP method, e.g. `export async function POST(req: Request): Promise<Response>`.
+ * Files under api/_lib are helpers, not routes.
+ */
+function apiRoutes(): Plugin {
+  return {
+    name: 'expirymy-api-routes',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const route = /^\/api\/([a-z0-9-]+)$/.exec(req.url?.split('?')[0] ?? '')?.[1]
+        const file = route && path.resolve(__dirname, 'api', `${route}.ts`)
+        if (!file || !fs.existsSync(file)) return next()
+        try {
+          const handler = (await server.ssrLoadModule(file))[req.method ?? 'GET']
+          if (typeof handler !== 'function') {
+            res.statusCode = 405
+            return res.end()
+          }
+          const chunks: Buffer[] = []
+          for await (const chunk of req) chunks.push(chunk as Buffer)
+          const headers = new Headers()
+          for (const [key, value] of Object.entries(req.headers)) {
+            if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(', ') : value)
+          }
+          const response: Response = await handler(
+            new Request(`http://${req.headers.host}${req.url}`, {
+              method: req.method,
+              headers,
+              body: chunks.length ? Buffer.concat(chunks) : undefined,
+            }),
+          )
+          res.statusCode = response.status
+          response.headers.forEach((value, key) => res.setHeader(key, value))
+          res.end(Buffer.from(await response.arrayBuffer()))
+        } catch (err) {
+          next(err)
+        }
+      })
     },
   }
 }

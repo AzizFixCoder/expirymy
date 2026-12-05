@@ -13,10 +13,13 @@ import {
   type LearningData,
 } from "./ai/learning";
 import type { ReceiptRow } from "./ai/receiptParser";
-import { scanReceipt } from "./ai/receiptScanner";
+import { askCloud, scanReceipt, type ScanResult } from "./ai/receiptScanner";
 import type { ScanQuality } from "./ai/scanQuality";
 
-const emptyRow = (): ReceiptRow => ({
+/** A review row; scanId marks rows from one scan, so a re-read can replace them. */
+type Row = ReceiptRow & { scanId?: number };
+
+const emptyRow = (): Row => ({
   name: "",
   qty: "1",
   unit: "pcs",
@@ -28,8 +31,17 @@ const emptyRow = (): ReceiptRow => ({
 type ScanState =
   | { status: "idle" }
   | { status: "scanning"; stage: string; percent: number }
-  | { status: "done"; found: number; matched: number; quality: ScanQuality; total: number | null }
-  | { status: "error"; message: string };
+  | {
+      status: "done";
+      found: number;
+      matched: number;
+      quality: ScanQuality;
+      total: number | null;
+      source: "device" | "cloud";
+      canAskCloud: boolean;
+      cloudNote?: string;
+    }
+  | { status: "error"; message: string; canAskCloud?: boolean; cloudNote?: string };
 
 type IconName =
   | "home"
@@ -443,7 +455,8 @@ export default function App() {
   const [cooking, setCooking] = useState<ChefRecipe | null>(null);
   const [time, setTime] = useState("All recipes");
   const [importMode, setImportMode] = useState("Scan receipt");
-  const [rows, setRows] = useState<ReceiptRow[]>([emptyRow()]);
+  const [rows, setRows] = useState<Row[]>([emptyRow()]);
+  const lastScan = useRef<{ id: number; file: File; result: ScanResult } | null>(null);
   const [fileName, setFileName] = useState("");
   const [scan, setScan] = useState<ScanState>({ status: "idle" });
   const [learning, setLearning] = useState<LearningData>(() => loadLearning());
@@ -537,6 +550,35 @@ export default function App() {
     );
     setModal("cook");
   };
+  /** Show a scan's rows for review, replacing rows from an earlier reading of the same photo. */
+  const showScan = (file: File, result: ScanResult) => {
+    const previous = lastScan.current?.file === file ? lastScan.current.id : undefined;
+    const id = Date.now();
+    lastScan.current = { id, file, result };
+    if (!result.rows.length) {
+      setScan({
+        status: "error",
+        message:
+          "We couldn’t find any groceries on this receipt. Try a sharper, flatter photo in good light, or add the items yourself.",
+        canAskCloud: result.source === "device",
+      });
+      return;
+    }
+    // Keep items typed by hand and from other receipts; drop the blank starter row.
+    setRows((rs) => [
+      ...rs.filter((r) => r.name.trim() && (previous === undefined || r.scanId !== previous)),
+      ...result.rows.map((r) => ({ ...r, scanId: id })),
+    ]);
+    setScan({
+      status: "done",
+      found: result.rows.length,
+      matched: result.rows.filter((r) => !r.unknown).length,
+      quality: result.quality,
+      total: result.total.matches ? result.total.receipt : null,
+      source: result.source,
+      canAskCloud: result.source === "device" && result.quality.needsSecondOpinion,
+    });
+  };
   const handleReceipt = async (e: ChangeEvent<HTMLInputElement>) => {
     const input = e.target;
     const file = input.files?.[0];
@@ -549,25 +591,10 @@ export default function App() {
         (p) => setScan({ status: "scanning", ...p }),
         memoryFrom(learning),
       );
-      if (!result.rows.length) {
-        setScan({
-          status: "error",
-          message:
-            "We couldn’t find any groceries on this receipt. Try a sharper, flatter photo in good light, or add the items yourself.",
-        });
-        return;
+      showScan(file, result);
+      if (result.rows.length) {
+        setToast(`${result.rows.length} items found. Please check each one before saving.`);
       }
-      // Keep items the user already typed; replace the blank starter row.
-      setRows((rs) => [...rs.filter((r) => r.name.trim()), ...result.rows]);
-      const matched = result.rows.filter((r) => !r.unknown).length;
-      setScan({
-        status: "done",
-        found: result.rows.length,
-        matched,
-        quality: result.quality,
-        total: result.total.matches ? result.total.receipt : null,
-      });
-      setToast(`${result.rows.length} items found. Please check each one before saving.`);
     } catch (err) {
       setScan({
         status: "error",
@@ -575,6 +602,32 @@ export default function App() {
       });
     } finally {
       input.value = ""; // allow choosing the same photo again
+    }
+  };
+  /** Second opinion from the free cloud reader; the on-device result stays if it can't help. */
+  const askCloudNow = async () => {
+    const last = lastScan.current;
+    if (!last || (scan.status !== "done" && scan.status !== "error")) return;
+    const before = scan;
+    setScan({ status: "scanning", stage: "Asking the cloud reader", percent: 60 });
+    try {
+      const result = await askCloud(last.file, last.result, memoryFrom(learning));
+      if (result === last.result) {
+        setScan({
+          ...before,
+          canAskCloud: false,
+          cloudNote: "The cloud reader didn’t find anything better. Please check the items below.",
+        });
+      } else {
+        showScan(last.file, result);
+        setToast("The cloud reader double-checked this receipt.");
+      }
+    } catch (err) {
+      setScan({
+        ...before,
+        canAskCloud: false,
+        cloudNote: err instanceof Error ? err.message : "The cloud reader isn’t available right now.",
+      });
     }
   };
   const confirmCook = () => {
@@ -1348,6 +1401,7 @@ export default function App() {
                     {scan.status === "done" && (
                       <div className={`scan-summary ${scan.quality.level}`} role="status">
                         <p>
+                          {scan.source === "cloud" && "Read by the cloud reader. "}
                           Found <strong>{scan.found}</strong> items · recognised{" "}
                           <strong>{scan.matched}</strong>.
                           {scan.total !== null &&
@@ -1367,8 +1421,25 @@ export default function App() {
                         {scan.message}
                       </p>
                     )}
+                    {(scan.status === "done" || scan.status === "error") && (
+                      <>
+                        {scan.cloudNote && <p className="scan-note">{scan.cloudNote}</p>}
+                        {scan.canAskCloud && (
+                          <div className="cloud-offer">
+                            <Button variant="outline" onClick={askCloudNow}>
+                              <Icon name="search" size={17} />
+                              Ask cloud AI to double-check
+                            </Button>
+                            <span className="small-note">
+                              Sends this photo to Google Gemini to read. ExpiryMY doesn’t keep it.
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    )}
                     <span className="small-note">
-                      JPG or PNG · Read on your device, the photo is never uploaded
+                      JPG or PNG · Read on your device. The photo is only sent to the cloud if you
+                      ask.
                     </span>
                   </div>
                 )}

@@ -12,6 +12,7 @@
 // thermal print, and the more trustworthy reading is kept.
 
 import type { Worker } from "tesseract.js";
+import { cloudToText, type CloudReceipt } from "./cloudReader";
 import { adaptiveThreshold, greyStretch } from "./imageFilters";
 import { parseReceipt, type LearningMemory, type ParseResult } from "./receiptParser";
 import { assessScan, pickBetter, type ScanQuality } from "./scanQuality";
@@ -23,6 +24,8 @@ export type ScanResult = ParseResult & {
   quality: ScanQuality;
   /** Which reading won: 1 = normal, 2 = adaptive threshold. */
   pass: 1 | 2;
+  /** Where the winning reading came from. */
+  source: "device" | "cloud";
 };
 
 const LANGS = ["eng", "msa"];
@@ -116,6 +119,7 @@ export async function scanReceipt(
       ocrConfidence: data.confidence,
       quality: assessScan(parsed, data.confidence),
       pass: n,
+      source: "device",
     };
   };
 
@@ -133,4 +137,77 @@ export async function scanReceipt(
     onProgress?.({ stage: "Matching groceries", percent: 98 });
     await worker.terminate();
   }
+}
+
+/** The cloud reader can't help right now; the on-device reading still stands. */
+export class CloudUnavailableError extends Error {}
+
+/** Confidence given to a cloud reading: it has no OCR score of its own. */
+const CLOUD_CONFIDENCE = 95;
+
+/** A smaller JPEG for upload: ~1600 px wide is plenty for a vision model. */
+async function encodeForCloud(file: File): Promise<{ image: string; mimeType: string }> {
+  const photo = await loadPhoto(file);
+  const scale = Math.min(1, 1600 / photo.width);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(photo.width * scale);
+  canvas.height = Math.round(photo.height * scale);
+  canvas.getContext("2d")!.drawImage(photo, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob | null>((ok) => canvas.toBlob(ok, "image/jpeg", 0.85));
+  if (!blob) throw new CloudUnavailableError("Couldn't prepare the photo for the cloud reader.");
+  const dataUrl = await new Promise<string>((ok, fail) => {
+    const reader = new FileReader();
+    reader.onload = () => ok(String(reader.result));
+    reader.onerror = () => fail(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  return { image: dataUrl.slice(dataUrl.indexOf(",") + 1), mimeType: "image/jpeg" };
+}
+
+/**
+ * Ask the free cloud reader (Gemini, via api/scan-receipt) for a second
+ * opinion, and keep whichever reading is more trustworthy. Throws
+ * CloudUnavailableError when the cloud can't help; the caller keeps the
+ * on-device result, so scanning never depends on the cloud.
+ */
+export async function askCloud(
+  file: File,
+  local: ScanResult,
+  memory?: LearningMemory,
+): Promise<ScanResult> {
+  const body = JSON.stringify(await encodeForCloud(file));
+  let res: Response;
+  try {
+    res = await fetch(`${import.meta.env.BASE_URL}api/scan-receipt`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+      signal: AbortSignal.timeout(40000),
+    });
+  } catch {
+    throw new CloudUnavailableError("Couldn’t reach the cloud reader. Check your connection.");
+  }
+  const data = (await res.json().catch(() => null)) as (CloudReceipt & { error?: string }) | null;
+  if (!res.ok || !data) {
+    throw new CloudUnavailableError(
+      res.status === 429
+        ? "The free cloud reader is busy or has used today’s quota. Please check the items yourself."
+        : "The cloud reader isn’t available right now. Please check the items yourself.",
+    );
+  }
+  if (!data.isReceipt || !data.items?.length) {
+    throw new CloudUnavailableError("The cloud reader couldn’t find any items on this photo either.");
+  }
+
+  const text = cloudToText(data);
+  const parsed = parseReceipt(text, new Date(), memory);
+  const cloud: ScanResult = {
+    ...parsed,
+    text,
+    ocrConfidence: CLOUD_CONFIDENCE,
+    quality: assessScan(parsed, CLOUD_CONFIDENCE),
+    pass: local.pass,
+    source: "cloud",
+  };
+  return pickBetter(cloud, local); // on a tie, the cloud reading wins
 }

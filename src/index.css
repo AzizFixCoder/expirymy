@@ -2517,3 +2517,16 @@ main {
 .scan-summary.poor ul {
   color: #a62626;
 }
+.scan-note {
+  font-size: 13px;
+  color: #5a6560;
+  margin-top: 10px;
+  max-width: 420px;
+}
+.cloud-offer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+}
