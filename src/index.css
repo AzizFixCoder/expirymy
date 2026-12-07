@@ -1585,6 +1585,7 @@ input[type="date"] {
 
 /* Account entry */
 .auth-page {
+  display: flex;
   min-height: 100dvh;
   justify-content: center;
   align-items: center;

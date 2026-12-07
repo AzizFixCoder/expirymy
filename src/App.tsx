@@ -41,12 +41,40 @@ export default function App() {
 
   useEffect(() => {
     if (!supabase) return;
+    let active = true;
+    // Do not leave an installed PWA on its startup screen if auth storage or
+    // session initialization stalls (for example after an offline launch).
+    const startupTimeout = window.setTimeout(() => {
+      if (active) setLoading(false);
+    }, 8000);
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
       if (session?.user) claimLegacyData(session.user.id);
       setUser(session?.user ?? null);
       setLoading(false);
+      window.clearTimeout(startupTimeout);
     });
-    return () => data.subscription.unsubscribe();
+
+    // Resolve the initial session explicitly as a fallback for browsers where
+    // the INITIAL_SESSION notification is delayed or missed.
+    supabase.auth
+      .getSession()
+      .then(({ data: sessionData }) => {
+        if (!active) return;
+        setUser(sessionData.session?.user ?? null);
+        setLoading(false);
+        window.clearTimeout(startupTimeout);
+      })
+      .catch(() => {
+        if (!active) return;
+        setLoading(false);
+        window.clearTimeout(startupTimeout);
+      });
+
+    return () => {
+      active = false;
+      window.clearTimeout(startupTimeout);
+      data.subscription.unsubscribe();
+    };
   }, []);
 
   if (loading || !user) return <AuthPage loading={loading} />;
