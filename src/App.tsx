@@ -644,6 +644,13 @@ export default function App() {
           </button>
         )}
         <div className="kitchen-control">
+          <img
+            className="app-logo"
+            src="/images/expirymy-mark.png?v=3"
+            alt="ExpiryMY"
+            width={36}
+            height={36}
+          />
           <button
             className="kitchen-switch"
             aria-expanded={switcher}

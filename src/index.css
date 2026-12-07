@@ -1,8 +1,7 @@
-@import url("https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap");
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 :root {
@@ -141,6 +140,13 @@ main {
 .kitchen-control {
   position: relative;
   justify-self: center;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.app-logo {
+  flex-shrink: 0;
+  border-radius: 9px;
 }
 .kitchen-switch {
   display: flex;

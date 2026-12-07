@@ -10,6 +10,10 @@ AI Ilmu Competition Project. A kitchen app for Malaysian homes: scan grocery rec
 - **Home** shows kitchen health, a "use first" list and insights (used vs wasted, stock by category, activity).
 - **Optional sign-in** with email and password, to sync your kitchen across devices through Supabase. Without an account, everything stays on the device.
 
+## Install and use offline
+
+ExpiryMY is an installable PWA. Open the deployed site in a supported browser and choose **Install app** (or **Add to Home Screen** on iOS). The app shell and its JavaScript/CSS bundles are precached, and same-origin assets are cached as they are loaded. Receipt scanning works offline after its OCR engine and language data have been loaded once online. Your device-stored kitchen data remains available offline; account sync and cloud receipt checks still require an internet connection.
+
 ## Run locally
 
 ```bash
