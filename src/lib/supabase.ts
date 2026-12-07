@@ -5,8 +5,7 @@ const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
 
 /**
  * The Supabase client, or null when the project isn't configured.
- * The app works fully without it (data stays on the device); sign-in and
- * cloud sync only appear when VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY are set.
+ * Account access requires VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.
  */
 export const supabase: SupabaseClient | null =
   url && anonKey && !url.includes("your-project-ref") ? createClient(url, anonKey) : null;

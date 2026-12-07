@@ -4,12 +4,10 @@ import type { User } from "@supabase/supabase-js";
 import { recommendRecipes, type ChefRecipe } from "./ai/chef";
 import { matchFood } from "./ai/foodDictionary";
 import {
-  clearLearning,
+  emptyLearning,
   learnCooked,
   learnFromSaved,
-  loadLearning,
   memoryFrom,
-  saveLearning,
   type LearningData,
 } from "./ai/learning";
 import { askCloud, scanReceipt, type ScanResult } from "./ai/receiptScanner";
@@ -19,20 +17,47 @@ import { Button, Icon, Modal, type IconName } from "./components/ui";
 import { makeActivity, normalizeActivity, reportTotals, type Activity } from "./lib/activity";
 import { byUrgency, expiry, navItems, rm, type Food } from "./lib/foods";
 import { emptyRow, dateIn, rowInvalid, type Row, type ScanState } from "./lib/rows";
-import { daysUntil, loadSaved, STORE, SYNC_USER, withDays } from "./lib/store";
-import { googleEnabled, supabase } from "./lib/supabase";
+import {
+  accountStoreKey,
+  accountSyncKey,
+  claimLegacyData,
+  daysUntil,
+  hasAccountSynced,
+  loadAccountData,
+  withDays,
+} from "./lib/store";
+import { supabase } from "./lib/supabase";
 import { decideSync, mergeDocs, pullDoc, pushDoc, type SyncDoc } from "./lib/sync";
 import { AddPage } from "./pages/AddPage";
+import { AuthPage } from "./pages/AuthPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { InventoryPage } from "./pages/InventoryPage";
 import { RecipesPage } from "./pages/RecipesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
 export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(Boolean(supabase));
+
+  useEffect(() => {
+    if (!supabase) return;
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.user) claimLegacyData(session.user.id);
+      setUser(session?.user ?? null);
+      setLoading(false);
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  if (loading || !user) return <AuthPage loading={loading} />;
+  return <KitchenApp key={user.id} user={user} />;
+}
+
+function KitchenApp({ user }: { user: User }) {
   const [page, setPage] = useState(
     window.location.pathname === "/" ? "/dashboard" : window.location.pathname,
   );
-  const [saved] = useState(loadSaved);
+  const [saved] = useState(() => loadAccountData(user.id));
   const [allFoods, setFoods] = useState<Food[]>(saved.foods);
   const [allActivity, setActivity] = useState<Activity[]>(saved.activity);
   const [kitchen, setKitchen] = useState(saved.kitchen);
@@ -51,7 +76,7 @@ export default function App() {
   const [filter, setFilter] = useState("All");
   const [toast, setToast] = useState("");
   const [modal, setModal] = useState<
-    "item" | "use" | "discard" | "edit" | "cook" | "create" | "login" | "signout" | null
+    "item" | "use" | "discard" | "edit" | "cook" | "create" | "signout" | null
   >(null);
   const [selected, setSelected] = useState<Food | null>(null);
   // Raw text while typing, so "0." or "" isn't coerced to 0 between keystrokes.
@@ -70,28 +95,17 @@ export default function App() {
   const lastScan = useRef<{ id: number; file: File; result: ScanResult } | null>(null);
   const [fileName, setFileName] = useState("");
   const [scan, setScan] = useState<ScanState>({ status: "idle" });
-  const [learning, setLearning] = useState<LearningData>(() => loadLearning());
-  const updateLearning = (next: LearningData) => {
-    saveLearning(next);
-    setLearning(next);
-  };
+  const [learning, updateLearning] = useState<LearningData>(() => saved.learning ?? emptyLearning());
   const [used, setUsed] = useState<Record<number, number>>({});
   const [usedText, setUsedText] = useState<Record<number, string>>({});
 
-  // ---- Account and cloud sync (only when Supabase is configured) ----
-  const [user, setUser] = useState<User | null>(null);
+  // ---- Account and cloud sync ----
   const [sync, setSync] = useState<"off" | "syncing" | "synced" | "offline">("off");
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
-  const [showPassword, setShowPassword] = useState(false);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState("");
+  const [signingOut, setSigningOut] = useState(false);
   const updatedAt = useRef(saved.updatedAt);
   /** Content last saved; only a real change bumps updatedAt (StrictMode runs effects twice). */
   const lastJson = useRef<string | null>(null);
   const applyingRemote = useRef<number | null>(null);
-  const userRef = useRef<User | null>(null);
   const syncReady = useRef(false);
   const pushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   type Doc = SyncDoc<Food, Activity>;
@@ -111,38 +125,43 @@ export default function App() {
     setActivity(normalizeActivity(d.activity ?? [], ks[0]));
     setKitchens(ks);
     setKitchen(ks.includes(d.kitchen) ? d.kitchen : ks[0]);
-    if (d.learning) updateLearning(d.learning);
+    updateLearning(d.learning ?? emptyLearning());
   };
   const pushLater = () => {
     clearTimeout(pushTimer.current);
     pushTimer.current = setTimeout(() => {
-      const u = userRef.current;
-      if (!u || !syncReady.current || !docRef.current) return;
+      if (!syncReady.current || !docRef.current) return;
       setSync("syncing");
-      pushDoc(u.id, docRef.current).then(
+      pushDoc(user.id, docRef.current).then(
         () => setSync("synced"),
         () => setSync("offline"),
       );
     }, 1200);
   };
-  const syncNow = async (uid: string) => {
+  const syncNow = async (signal: AbortSignal) => {
     setSync("syncing");
     try {
-      const remote = await pullDoc<Food, Activity>(uid);
+      const remote = await pullDoc<Food, Activity>(user.id);
+      if (signal.aborted) return;
       const device = docRef.current!;
-      const action = decideSync(device, remote, localStorage.getItem(SYNC_USER) !== uid);
+      const action = decideSync(device, remote, !hasAccountSynced(user.id));
       if (action === "pull") applyDoc(remote!);
-      else if (action === "push") await pushDoc(uid, device);
+      else if (action === "push") await pushDoc(user.id, device);
       else if (action === "merge") {
         const merged = { ...mergeDocs(device, remote!), updatedAt: Date.now() };
         applyDoc(merged);
-        await pushDoc(uid, merged);
+        await pushDoc(user.id, merged);
       }
-      localStorage.setItem(SYNC_USER, uid);
+      if (signal.aborted) return;
+      try {
+        localStorage.setItem(accountSyncKey(user.id), "1");
+      } catch {
+        // Cloud sync can still succeed when browser storage is unavailable.
+      }
       syncReady.current = true;
       setSync("synced");
     } catch {
-      setSync("offline");
+      if (!signal.aborted) setSync("offline");
     }
   };
   // Save on this device after every change, and push it to the account a moment later.
@@ -158,12 +177,13 @@ export default function App() {
     lastJson.current = json;
     try {
       localStorage.setItem(
-        STORE,
+        accountStoreKey(user.id),
         JSON.stringify({
           foods: allFoods,
           activity: allActivity.slice(0, 300),
           kitchens,
           kitchen,
+          learning,
           updatedAt: updatedAt.current,
         }),
       );
@@ -172,116 +192,36 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allFoods, allActivity, kitchens, kitchen, learning]);
-  // Follow the signed-in user.
   useEffect(() => {
-    if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => setUser(data.session?.user ?? null));
-    const { data } = supabase.auth.onAuthStateChange((_event, session) =>
-      setUser(session?.user ?? null),
-    );
-    return () => data.subscription.unsubscribe();
-  }, []);
-  useEffect(() => {
-    userRef.current = user;
-    syncReady.current = false;
-    if (!user) {
-      setSync("off");
-      return;
-    }
-    syncNow(user.id);
-    // Re-read the account when the app comes back, e.g. after using another device.
+    const controller = new AbortController();
+    syncNow(controller.signal);
     const onShow = () => {
-      if (document.visibilityState === "visible" && syncReady.current) syncNow(user.id);
+      if (document.visibilityState === "visible" && syncReady.current) syncNow(controller.signal);
     };
     document.addEventListener("visibilitychange", onShow);
-    return () => document.removeEventListener("visibilitychange", onShow);
+    return () => {
+      controller.abort();
+      clearTimeout(pushTimer.current);
+      document.removeEventListener("visibilitychange", onShow);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id]);
-  const openLogin = () => {
-    setAuthMode("signin");
-    setAuthPassword("");
-    setShowPassword(false);
-    setAuthError("");
-    setModal("login");
-  };
-  const friendlyAuthError = (message: string) =>
-    /invalid login credentials/i.test(message)
-      ? "Wrong email or password."
-      : /already registered|already exists/i.test(message)
-        ? "This email already has an account. Sign in instead."
-        : /email not confirmed/i.test(message)
-          ? "This email isn’t confirmed yet."
-          : /password/i.test(message) && /least|short|characters/i.test(message)
-            ? "Password needs at least 6 characters."
-            : /rate limit|too many|security purposes/i.test(message)
-              ? "Too many tries. Please wait a few minutes."
-              : /fetch|network/i.test(message)
-                ? "No connection. Check your internet."
-                : message;
-  /** Sign in, or create the account, with email and password. */
-  const submitAuth = async () => {
-    if (!supabase) return;
-    const email = authEmail.trim();
-    if (authPassword.length < 6) {
-      setAuthError("Password needs at least 6 characters.");
-      return;
-    }
-    setAuthBusy(true);
-    setAuthError("");
-    const { data, error } =
-      authMode === "signin"
-        ? await supabase.auth.signInWithPassword({ email, password: authPassword })
-        : await supabase.auth.signUp({ email, password: authPassword });
-    setAuthBusy(false);
-    if (error) {
-      setAuthError(friendlyAuthError(error.message));
-      return;
-    }
-    if (!data.session) {
-      // "Confirm email" is still on in Supabase: the account waits for its email link.
-      setAuthError("Account created. Confirm it from the email we sent, then sign in.");
-      setAuthMode("signin");
-      return;
-    }
-    setAuthPassword("");
-    setModal(null);
-    setToast(authMode === "signin" ? "Signed in" : "Account created");
-  };
-  const signInWithGoogle = async () => {
-    if (!supabase) return;
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: `${window.location.origin}/settings` },
-    });
-    if (error) setAuthError(friendlyAuthError(error.message));
-  };
-  /** Sign out: save to the account first, then clear this device so the next person starts fresh. */
+  }, [user.id]);
+
   const signOut = async () => {
-    const u = userRef.current;
-    if (!supabase || !u) return;
+    if (!supabase || signingOut) return;
+    setSigningOut(true);
     clearTimeout(pushTimer.current);
-    if (syncReady.current && docRef.current) {
-      try {
-        await pushDoc(u.id, docRef.current);
-      } catch {
-        setToast("Can’t reach your account. Connect to the internet and try again.");
-        setModal(null);
-        return;
-      }
+    try {
+      if (syncReady.current && docRef.current) await pushDoc(user.id, docRef.current);
+      const { error } = await supabase.auth.signOut({ scope: "local" });
+      if (error) throw error;
+    } catch {
+      setSigningOut(false);
+      setModal(null);
+      setToast("Couldn’t sign out. Connect to the internet and try again.");
     }
-    userRef.current = null;
-    syncReady.current = false;
-    await supabase.auth.signOut();
-    localStorage.removeItem(SYNC_USER);
-    setFoods([]);
-    setActivity([]);
-    setKitchens(["My kitchen"]);
-    setKitchen("My kitchen");
-    setLearning(clearLearning());
-    setModal(null);
-    setToast("Signed out");
   };
-  const initial = (user?.email ?? "").charAt(0).toUpperCase();
+  const initial = (user.email ?? "").charAt(0).toUpperCase();
   const totals = useMemo(() => reportTotals(activity), [activity]);
   const uploadRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -683,7 +623,7 @@ export default function App() {
         </div>
         <button className="avatar" aria-label="Profile" onClick={() => navigate("/settings")}>
           {initial || <Icon name="users" size={20} />}
-          {user && <span className={`sync-dot ${sync}`} />}
+          <span className={`sync-dot ${sync}`} />
         </button>
       </header>
 
@@ -750,14 +690,13 @@ export default function App() {
             user={user}
             initial={initial}
             sync={sync}
-            openLogin={openLogin}
             kitchens={kitchens}
             kitchen={kitchen}
             setKitchen={setKitchen}
             setNewKitchen={setNewKitchen}
             setModal={setModal}
             learning={learning}
-            setLearning={setLearning}
+            setLearning={updateLearning}
             setToast={setToast}
           />
         )}
@@ -815,13 +754,11 @@ export default function App() {
               ? (cooking?.title ?? "Cooked")
               : modal === "create"
                 ? "New kitchen"
-                : modal === "login"
-                  ? "Sign in"
-                  : modal === "signout"
-                    ? "Sign out?"
-                    : modal === "item"
-                      ? (selected?.name ?? "")
-                      : `${modal === "use" ? "Use" : modal === "discard" ? "Discard" : "Edit"} ${selected?.name}`
+                : modal === "signout"
+                  ? "Sign out?"
+                  : modal === "item"
+                    ? (selected?.name ?? "")
+                    : `${modal === "use" ? "Use" : modal === "discard" ? "Discard" : "Edit"} ${selected?.name}`
           }
           onClose={() => setModal(null)}
         >
@@ -996,94 +933,13 @@ export default function App() {
               </Button>
             </form>
           )}
-          {modal === "login" && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!authBusy) submitAuth();
-              }}
-            >
-              <div className="segmented">
-                {(
-                  [
-                    ["signin", "Sign in"],
-                    ["signup", "Create account"],
-                  ] as const
-                ).map(([mode, label]) => (
-                  <button
-                    type="button"
-                    key={mode}
-                    className={authMode === mode ? "selected" : ""}
-                    onClick={() => {
-                      setAuthMode(mode);
-                      setAuthError("");
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <label className="field">
-                Email
-                <input
-                  type="email"
-                  inputMode="email"
-                  autoComplete="email"
-                  placeholder="you@email.com"
-                  value={authEmail}
-                  onChange={(e) => setAuthEmail(e.target.value)}
-                  required
-                />
-              </label>
-              <label className="field">
-                Password
-                <span className="password">
-                  <input
-                    type={showPassword ? "text" : "password"}
-                    autoComplete={authMode === "signin" ? "current-password" : "new-password"}
-                    placeholder={authMode === "signup" ? "At least 6 characters" : ""}
-                    minLength={6}
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    required
-                  />
-                  <button
-                    type="button"
-                    className="show-password"
-                    onClick={() => setShowPassword((v) => !v)}
-                  >
-                    {showPassword ? "Hide" : "Show"}
-                  </button>
-                </span>
-              </label>
-              {authError && (
-                <p className="error" role="alert">
-                  {authError}
-                </p>
-              )}
-              <Button type="submit" className="full">
-                {authBusy ? "Please wait…" : authMode === "signin" ? "Sign in" : "Create account"}
-              </Button>
-              {googleEnabled && (
-                <>
-                  <div className="or">or</div>
-                  <Button variant="outline" className="full" onClick={signInWithGoogle}>
-                    <span className="g-logo" aria-hidden="true">
-                      G
-                    </span>
-                    Continue with Google
-                  </Button>
-                </>
-              )}
-            </form>
-          )}
           {modal === "signout" && (
             <>
               <p className="muted">
-                Your kitchen is saved to your account and removed from this device.
+                Sign in again to access your kitchen on this device.
               </p>
-              <Button variant="danger" className="full" onClick={signOut}>
-                Sign out
+              <Button variant="danger" className="full" onClick={signOut} disabled={signingOut}>
+                {signingOut ? "Signing out…" : "Sign out"}
               </Button>
             </>
           )}

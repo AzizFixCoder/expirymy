@@ -192,15 +192,17 @@ export function Button({
   variant = "primary",
   className = "",
   type = "button",
+  disabled = false,
 }: {
   children: ReactNode;
   onClick?: () => void;
   variant?: "primary" | "outline" | "danger";
   className?: string;
   type?: "button" | "submit";
+  disabled?: boolean;
 }) {
   return (
-    <button type={type} onClick={onClick} className={`btn ${variant} ${className}`}>
+    <button type={type} onClick={onClick} className={`btn ${variant} ${className}`} disabled={disabled}>
       {children}
     </button>
   );

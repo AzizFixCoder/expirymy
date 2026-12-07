@@ -8,7 +8,7 @@ AI Ilmu Competition Project. A kitchen app for Malaysian homes: scan grocery rec
 - **AI Chef** ranks 24 Malaysian recipes by what is about to expire.
 - **Household learning** remembers corrected receipt names, real shelf lives and the meals you cook.
 - **Home** shows kitchen health, a "use first" list and insights (used vs wasted, stock by category, activity).
-- **Optional sign-in** with email and password, to sync your kitchen across devices through Supabase. Without an account, everything stays on the device.
+- **Account access** with email and password. Sign in or register before opening your kitchen, which syncs across devices through Supabase.
 
 ## Install and use offline
 
@@ -30,8 +30,8 @@ Copy `.env.example` to `.env.local` and fill it in. Never commit `.env.local`.
 
 | Variable | Where it is used | Required |
 | --- | --- | --- |
-| `VITE_SUPABASE_URL` | Sign-in and cloud sync (browser) | No. Without it, the app runs on-device only. |
-| `VITE_SUPABASE_ANON_KEY` | Sign-in and cloud sync (browser). Use the anon or publishable key, never a secret key. | No |
+| `VITE_SUPABASE_URL` | Sign-in and cloud sync (browser) | Yes |
+| `VITE_SUPABASE_ANON_KEY` | Sign-in and cloud sync (browser). Use the anon or publishable key, never a secret key. | Yes |
 | `VITE_AUTH_GOOGLE` | Set to `1` to show "Continue with Google" once Google is enabled in Supabase | No |
 | `GEMINI_API_KEY` | Cloud second opinion for receipts (`api/scan-receipt.ts`, server only) | No |
 | `GEMINI_MODEL` | Override the Gemini model (default `gemini-flash-lite-latest`) | No |
@@ -39,7 +39,7 @@ Copy `.env.example` to `.env.local` and fill it in. Never commit `.env.local`.
 ## Supabase setup (one time)
 
 1. Create a project and run [`supabase/schema.sql`](supabase/schema.sql) in the SQL Editor. It creates the `kitchen_data` table with Row Level Security, so each user can only read and write their own row.
-2. Go to **Authentication → Sign In / Providers → Email** and turn off **Confirm email**, so new accounts can sign in straight away.
+2. Enable the email provider under **Authentication → Sign In / Providers → Email**. If **Confirm email** is enabled, users follow the confirmation link before signing in.
 3. Go to **Authentication → URL Configuration**. Set **Site URL** to the deployed address, then add `http://localhost:8443/**` and the deployed address followed by `/**` to **Redirect URLs**.
 
 ## Project structure

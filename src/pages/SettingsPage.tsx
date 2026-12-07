@@ -1,13 +1,11 @@
 import type { User } from "@supabase/supabase-js";
-import { clearLearning, learningSummary, type LearningData } from "../ai/learning";
+import { emptyLearning, learningSummary, type LearningData } from "../ai/learning";
 import { Button, Icon, SectionHead } from "../components/ui";
-import { supabase } from "../lib/supabase";
 
 export function SettingsPage({
   user,
   initial,
   sync,
-  openLogin,
   kitchens,
   kitchen,
   setKitchen,
@@ -17,10 +15,9 @@ export function SettingsPage({
   setLearning,
   setToast,
 }: {
-  user: User | null;
+  user: User;
   initial: string;
   sync: "off" | "syncing" | "synced" | "offline";
-  openLogin: () => void;
   kitchens: string[];
   kitchen: string;
   setKitchen: (kitchen: string) => void;
@@ -33,36 +30,22 @@ export function SettingsPage({
   return (
     <>
       <h1 className="page-title">Profile</h1>
-      {supabase &&
-        (user ? (
-          <div className="card account">
-            <span className="account-avatar">{initial}</span>
-            <span className="account-main">
-              <strong>{user.email}</strong>
-              <span className={`sync ${sync}`}>
-                {sync === "syncing"
-                  ? "Syncing…"
-                  : sync === "offline"
-                    ? "Offline · saved on this device"
-                    : "Synced"}
-              </span>
-            </span>
-            <Button variant="outline" onClick={() => setModal("signout")}>
-              Sign out
-            </Button>
-          </div>
-        ) : (
-          <div className="card account">
-            <span className="account-avatar">
-              <Icon name="users" size={22} />
-            </span>
-            <span className="account-main">
-              <strong>Sign in</strong>
-              <span className="muted">Use your kitchen on every device</span>
-            </span>
-            <Button onClick={openLogin}>Sign in</Button>
-          </div>
-        ))}
+      <div className="card account">
+        <span className="account-avatar">{initial}</span>
+        <span className="account-main">
+          <strong>{user.email}</strong>
+          <span className={`sync ${sync}`}>
+            {sync === "offline"
+              ? "Offline · saved on this device"
+              : sync === "synced"
+                ? "Synced"
+                : "Syncing…"}
+          </span>
+        </span>
+        <Button variant="outline" onClick={() => setModal("signout")}>
+          Sign out
+        </Button>
+      </div>
       <SectionHead title="Kitchens" />
       <div className="card list">
         {kitchens.map((k) => (
@@ -107,7 +90,7 @@ export function SettingsPage({
       <Button
         variant="danger"
         onClick={() => {
-          setLearning(clearLearning());
+          setLearning(emptyLearning());
           setToast("AI memory cleared");
         }}
       >
